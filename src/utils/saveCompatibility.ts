@@ -43,6 +43,10 @@ import { enrichCastMember, initializeNpcToNpcRelationships } from './npcSimulati
 import { normalizeAdultProfile } from './adultContent';
 import { buildInitialHaremState, normalizeHaremConfig } from './haremEngine';
 import { buildInitialFamilyTree } from './relationships/familyTreeEngine';
+import { buildInitialStronghold } from './crafting/craftingAndBaseEngine';
+import { buildInitialInvestigationState } from './investigation/investigationEngine';
+import { buildDefaultPartyLineup, buildInitialTacticalState } from './tactical/combatEngine';
+import { normalizeNodeExplorationState } from './map/travelEncounterEngine';
 
 export const MAX_ACTIVE_SNAPSHOTS = 35;
 export const MAX_INLINE_CG_SNAPSHOTS = 5;
@@ -495,6 +499,11 @@ export function normalizeSession(
                   },
                 ],
           visitCount: typeof n.visitCount === 'number' ? n.visitCount : idx === 0 ? 1 : 0,
+          explorationState: normalizeNodeExplorationState(
+            n,
+            n.id === (raw.map?.currentNodeId || 'node-start') || idx === 0,
+          ),
+          hasStrongholdOutpost: Boolean(n.hasStrongholdOutpost || idx === 0),
           dangerLevel:
             typeof n.dangerLevel === 'number'
               ? n.dangerLevel
@@ -504,7 +513,11 @@ export function normalizeSession(
                   ? 3
                   : 1,
         }))
-      : initialAtlas.nodes;
+      : initialAtlas.nodes.map((n, idx) => ({
+          ...n,
+          explorationState: normalizeNodeExplorationState(n, idx === 0),
+          hasStrongholdOutpost: idx === 0,
+        }));
 
   const currentNodeId = raw.map?.currentNodeId || normalizedMapNodes[0]?.id || 'node-start';
   const activeNodeObj =
@@ -647,6 +660,43 @@ export function normalizeSession(
           }
         : buildInitialFamilyTree(safeWorld, enrichedCast, turn),
     eventBusLogs: Array.isArray(raw.eventBusLogs) ? raw.eventBusLogs : [],
+    gearInventory: Array.isArray(raw.gearInventory) ? raw.gearInventory : [],
+    equippedGear: raw.equippedGear && typeof raw.equippedGear === 'object' ? raw.equippedGear : {},
+    partyLineup:
+      Array.isArray(raw.partyLineup) && raw.partyLineup.length > 0
+        ? raw.partyLineup
+        : buildDefaultPartyLineup(safeWorld.protagonist.name, enrichedCast),
+    stronghold:
+      raw.stronghold && Array.isArray(raw.stronghold.facilities) && raw.stronghold.facilities.length > 0
+        ? raw.stronghold
+        : buildInitialStronghold(normalizedMapNodes, safeWorld),
+    investigationCases: (() => {
+      if (Array.isArray(raw.investigationCases) && raw.investigationCases.length > 0) {
+        return raw.investigationCases;
+      }
+      return buildInitialInvestigationState(safeWorld, enrichedCast, politics.factions).cases;
+    })(),
+    investigationClues: (() => {
+      if (Array.isArray(raw.investigationClues)) {
+        return raw.investigationClues;
+      }
+      return buildInitialInvestigationState(safeWorld, enrichedCast, politics.factions).clues;
+    })(),
+    activeTravelEncounter: raw.activeTravelEncounter || null,
+    npcDramaQueue: Array.isArray(raw.npcDramaQueue) ? raw.npcDramaQueue : [],
+    equippedPerkIds: Array.isArray(raw.equippedPerkIds) ? raw.equippedPerkIds.slice(0, 3) : [],
+    tacticalState: (() => {
+      if (raw.tacticalState && typeof raw.tacticalState === 'object') {
+        return raw.tacticalState;
+      }
+      return buildInitialTacticalState({
+        world: safeWorld,
+        rpg: normalizedRpg,
+        map: { currentNodeId, currentSubLocationId, realms, nodes: normalizedMapNodes },
+        tension,
+        turn,
+      } as SessionState);
+    })(),
     characterChats:
       raw.characterChats && typeof raw.characterChats === 'object' ? raw.characterChats : {},
     suggestedActions: normalizeSuggestedActions(
@@ -865,6 +915,30 @@ export function restoreSessionFromSnapshot(
     eventBusLogs: Array.isArray(snap.eventBusLogs)
       ? snap.eventBusLogs.map((log) => ({ ...log, cascades: [...(log.cascades || [])] }))
       : current.eventBusLogs || [],
+    gearInventory: Array.isArray(snap.gearInventory)
+      ? snap.gearInventory.map((g) => ({ ...g, statBonuses: { ...g.statBonuses } }))
+      : current.gearInventory || [],
+    equippedGear: snap.equippedGear ? { ...snap.equippedGear } : current.equippedGear || {},
+    partyLineup: Array.isArray(snap.partyLineup)
+      ? snap.partyLineup.map((p) => ({ ...p }))
+      : current.partyLineup || [],
+    tacticalState: snap.tacticalState ? { ...snap.tacticalState } : current.tacticalState,
+    stronghold: snap.stronghold
+      ? { ...snap.stronghold, facilities: snap.stronghold.facilities.map((f) => ({ ...f })) }
+      : current.stronghold,
+    investigationCases: Array.isArray(snap.investigationCases)
+      ? snap.investigationCases.map((c) => ({ ...c, suspects: [...c.suspects] }))
+      : current.investigationCases || [],
+    investigationClues: Array.isArray(snap.investigationClues)
+      ? snap.investigationClues.map((cl) => ({ ...cl }))
+      : current.investigationClues || [],
+    activeTravelEncounter: snap.activeTravelEncounter ?? null,
+    npcDramaQueue: Array.isArray(snap.npcDramaQueue)
+      ? snap.npcDramaQueue.map((d) => ({ ...d }))
+      : current.npcDramaQueue || [],
+    equippedPerkIds: Array.isArray(snap.equippedPerkIds)
+      ? [...snap.equippedPerkIds]
+      : current.equippedPerkIds || [],
     suggestedActions: normalizeSuggestedActions(
       (snap.suggestedActions || current.suggestedActions) as SuggestedActionInput[],
       restoredSkills,

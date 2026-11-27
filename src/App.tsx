@@ -40,11 +40,14 @@ import { DiscoverView } from './components/DiscoverView';
 import { EconomyPoliticsPanel } from './components/EconomyPoliticsPanel';
 import { EpisodeRecapModal } from './components/EpisodeRecapModal';
 import { LightNovelView } from './components/LightNovelView';
+import { LiveRippleStrip } from './components/LiveRippleStrip';
 import { MangaStage } from './components/MangaStage';
 import { PlayHistoryView } from './components/PlayHistoryView';
 import { RelationshipsTabView } from './components/relationships/RelationshipsTabView';
 import { SettingsWorkspaceView } from './components/settings/SettingsWorkspaceView';
 import { StorytellerGenesisBar } from './components/StorytellerGenesisBar';
+import { TacticalCombatTray } from './components/tactical/TacticalCombatTray';
+import { TravelEncounterModal } from './components/TravelEncounterModal';
 import { VisualNovelStage } from './components/VisualNovelStage';
 import { WorldClockBar, WorldEventsLedgerView } from './components/WorldClockAndLedgerBar';
 import { WorldMapAtlas } from './components/WorldMapAtlas';
@@ -92,18 +95,22 @@ import type {
   AdultContentProfile,
   AffinityLogEntry,
   AppSettings,
+  BaseFacilityId,
   CitySubLocation,
   DiceCheckResult,
   EmotionKey,
   EpisodeSummary,
+  EquipmentSlot,
   FamilyNode,
   FamilyRelationType,
   FloatingStatPopup,
+  GearItem,
   GenderOption,
   InputMode,
   MapIconKey,
   MapNode,
   MemoryAnchor,
+  PartyRole,
   PlayHistoryItem,
   RpgState,
   RpgStats,
@@ -193,7 +200,11 @@ import {
   syncMapWithTurnLocation,
 } from './utils/storyEngine';
 import { getVisibleStoryTabs } from './utils/storytellerVisibility';
-import { applyCharacterModeInteraction } from './utils/characterModeEngine';
+import {
+  applyCharacterModeInteraction,
+  performPrivateChatAction,
+  type PrivateChatSpecialAction,
+} from './utils/characterModeEngine';
 import { recordWitnessedEvent } from './utils/characterMemory/memoryEngine';
 import {
   propagatePoliticalIncident,
@@ -204,6 +215,27 @@ import {
 import { createInitialWorldClock, formatWorldClockThai } from './utils/worldClock/worldClock';
 import { recordWorldEvent } from './utils/worldEvents/worldEventsEngine';
 import { runWorldTick } from './utils/worldTick/worldTick';
+import { toggleEquipAchievementPerk } from './utils/achievements/perkEngine';
+import {
+  claimStrongholdOutpost,
+  craftRecipe,
+  equipGearItem,
+  unequipGearSlot,
+  upgradeBaseFacility,
+} from './utils/crafting/craftingAndBaseEngine';
+import { deduceCaseTruth, discoverInvestigationClue } from './utils/investigation/investigationEngine';
+import {
+  maybeCreateTravelEncounter,
+  resolveTravelEncounter,
+} from './utils/map/travelEncounterEngine';
+import { evaluateAndQueueNpcDrama, resolveNpcDramaChoice } from './utils/npcSimulation/npcDramaEngine';
+import {
+  computeEffectiveStats,
+  executeTacticalClash,
+  generateWorldEnemy,
+  setPartyMemberRole,
+  toggleTacticalSkillSelection,
+} from './utils/tactical/combatEngine';
 import {
   computeTtsProsody,
   getVoiceToneProfile,
@@ -387,6 +419,19 @@ export default function App() {
         canRetry: Boolean(retryFn),
       });
     }
+    if (
+      err instanceof ApiError &&
+      (err.code === 'FREE_TIER_UNAVAILABLE' ||
+        err.code === 'MISSING_API_KEY' ||
+        err.code === 'PERMISSION_DENIED' ||
+        err.code === 'MISSING_OR_INVALID_KEY_SCOPE' ||
+        err.code === 'INVALID_KEY' ||
+        err.code === 'RATE_LIMITED')
+    ) {
+      fetchHealth()
+        .then((res) => setAiServerConfigured(res.aiConfigured))
+        .catch(() => {});
+    }
     showToast(msg, 'error');
   };
 
@@ -418,6 +463,10 @@ export default function App() {
   };
 
   useEffect(() => {
+    if (typeof window !== 'undefined' && window.location.search.includes('autostart=1')) {
+      setActiveTab('play');
+      setStoryTab('stage');
+    }
     const unsubscribe = aiRequestManager.subscribe((snap) => setAiRuntime(snap));
     fetchHealth()
       .then((res) => setAiServerConfigured(res.aiConfigured))
@@ -1675,9 +1724,82 @@ export default function App() {
       });
     }
 
+    let enrichedPreBus: SessionState = preBusSession;
+
+    // Handle AI-discovered clues into Investigation Board
+    if (Array.isArray(result.newClues) && result.newClues.length > 0) {
+      for (const c of result.newClues) {
+        if (!c?.title) continue;
+        const clueRes = discoverInvestigationClue(enrichedPreBus, {
+          title: c.title,
+          detail: c.detail || c.title,
+          sourceSystem: 'story',
+          sourceLabel: `เนื้อเรื่อง · ${activeLocShort}`,
+          reliability: c.reliability || 'corroborated',
+          relatedNpcName: c.relatedNpcName,
+        });
+        if (clueRes.added) {
+          enrichedPreBus = clueRes.session;
+          turnDomainEvents.push({
+            id: `evt-turn-clue-${nextTurn}-${Date.now()}-${Math.floor(Math.random() * 100)}`,
+            type: 'clue_discovered',
+            sourceSystem: 'investigation',
+            turn: nextTurn,
+            summary: `พบเบาะแสใหม่: ${c.title}`,
+            payload: { clueTitle: c.title },
+          });
+        }
+      }
+    }
+
+    // Handle crafted/dropped gear rewards from TurnResult
+    if (Array.isArray(result.craftedLoot) && result.craftedLoot.length > 0) {
+      const lootGear: GearItem[] = result.craftedLoot
+        .filter((l) => l && l.name)
+        .map((l, idx) => ({
+          id: `gear-turn-${nextTurn}-${Date.now()}-${idx}`,
+          name: l.name,
+          slot: l.slot || 'accessory',
+          rarity: l.rarity || 'Rare',
+          statBonuses: l.statBonuses || { lck: 1 },
+          traitLabel: 'ค้นพบจากเหตุการณ์',
+          description: l.description || `อุปกรณ์ที่ได้รับระหว่างเหตุการณ์ ณ ${activeLocShort}`,
+          craftedAtTurn: nextTurn,
+          valueGold: 35,
+        }));
+      if (lootGear.length > 0) {
+        enrichedPreBus = {
+          ...enrichedPreBus,
+          gearInventory: [...lootGear, ...(enrichedPreBus.gearInventory || [])],
+        };
+      }
+    }
+
+    // Handle Tactical Enemy Hint from TurnResult
+    if (result.tacticalEnemyHint?.name) {
+      const nextEnemy = generateWorldEnemy(enrichedPreBus, result.tacticalEnemyHint);
+      enrichedPreBus = {
+        ...enrichedPreBus,
+        tacticalState: {
+          active: true,
+          round: 1,
+          selectedSkillIds:
+            enrichedPreBus.tacticalState?.selectedSkillIds ||
+            nextRpg.skills.slice(0, 2).map((s) => s.id),
+          enemy: nextEnemy,
+          totalDamageDealt: enrichedPreBus.tacticalState?.totalDamageDealt || 0,
+          victoriesCount: enrichedPreBus.tacticalState?.victoriesCount || 0,
+          lastClashSummary: `ศัตรูปรากฏตัวในฉาก: ${nextEnemy.name}`,
+        },
+      };
+    }
+
+    // Evaluate NPC Drama triggers (from AI or relationship thresholds)
+    enrichedPreBus = evaluateAndQueueNpcDrama(enrichedPreBus, result.npcDramaTriggered || null);
+
     return turnDomainEvents.length > 0
-      ? dispatchStoryBusEvents(preBusSession, turnDomainEvents).session
-      : preBusSession;
+      ? dispatchStoryBusEvents(enrichedPreBus, turnDomainEvents).session
+      : enrichedPreBus;
   };
 
   const executeTurn = async (
@@ -2062,7 +2184,8 @@ export default function App() {
     soundEngine.playDiceRoll(settings.sfxEnabled);
 
     window.setTimeout(() => {
-      const statVal = session.rpg.stats[diceStat] || 10;
+      const eff = computeEffectiveStats(session);
+      const statVal = eff.stats[diceStat] || session.rpg.stats[diceStat] || 10;
       const modifier = Math.floor((statVal - 10) / 2);
       const d20 = Math.floor(Math.random() * 20) + 1;
       const total = d20 + modifier;
@@ -2795,6 +2918,332 @@ export default function App() {
     showToast(res.ledgerEntry.title, kind === 'treaty' ? 'success' : 'info');
   };
 
+  // --- Overhaul Cross-System Handlers ---
+  const handleCraftRecipe = (recipeId: string) => {
+    const res = craftRecipe(session, recipeId);
+    if (!res.ok) {
+      showToast(res.message, 'error');
+      return;
+    }
+    soundEngine.playItemUse(settings.sfxEnabled);
+    const stamped = { ...res.session, lastPlayedAt: new Date().toISOString() };
+    const busSynced = dispatchStoryBusEvents(stamped, [
+      {
+        id: `evt-craft-${Date.now()}`,
+        type: 'item_crafted',
+        sourceSystem: 'crafting',
+        turn: stamped.turn,
+        summary: res.message,
+        payload: { itemName: res.craftedGear?.name || res.craftedItemName },
+      },
+    ]).session;
+    setSession(applyMilestoneAchievements(busSynced));
+    pushFloatingPopups([{ label: `คราฟต์สำเร็จ!`, tone: 'level' }]);
+    showToast(res.message, 'success');
+  };
+
+  const handleEquipGear = (gearId: string) => {
+    const res = equipGearItem(session, gearId);
+    if (!res.ok) {
+      showToast(res.message, 'error');
+      return;
+    }
+    soundEngine.playItemUse(settings.sfxEnabled);
+    const busSynced = dispatchStoryBusEvents(res.session, [
+      {
+        id: `evt-equip-${Date.now()}`,
+        type: 'gear_equipped',
+        sourceSystem: 'crafting',
+        turn: res.session.turn,
+        summary: res.message,
+        payload: { gearName: res.equipped?.name, slot: res.equipped?.slot },
+      },
+    ]).session;
+    setSession(applyMilestoneAchievements(busSynced));
+    showToast(res.message, 'success');
+  };
+
+  const handleUnequipGear = (slot: EquipmentSlot) => {
+    const res = unequipGearSlot(session, slot);
+    if (!res.ok) {
+      showToast(res.message, 'error');
+      return;
+    }
+    soundEngine.playItemUse(settings.sfxEnabled);
+    setSession({ ...res.session, lastPlayedAt: new Date().toISOString() });
+    showToast(res.message, 'info');
+  };
+
+  const handleChangePartyRole = (memberId: string, role: PartyRole) => {
+    const next = setPartyMemberRole(session, memberId, role);
+    setSession({ ...next, lastPlayedAt: new Date().toISOString() });
+    showToast(`ปรับตำแหน่งปาร์ตี้เป็น ${role.toUpperCase()} แล้ว`, 'info');
+  };
+
+  const handleToggleTacticalSkill = (skillId: string) => {
+    setSession((prev) => toggleTacticalSkillSelection(prev, skillId));
+  };
+
+  const handleSpawnTacticalEnemy = () => {
+    const nextEnemy = generateWorldEnemy(session);
+    setSession((prev) => ({
+      ...prev,
+      tacticalState: {
+        active: true,
+        round: 1,
+        selectedSkillIds:
+          prev.tacticalState?.selectedSkillIds || prev.rpg.skills.slice(0, 2).map((s) => s.id),
+        enemy: nextEnemy,
+        totalDamageDealt: prev.tacticalState?.totalDamageDealt || 0,
+        victoriesCount: prev.tacticalState?.victoriesCount || 0,
+        lastClashSummary: `ปรากฏตัว: ${nextEnemy.name}`,
+      },
+    }));
+    showToast(`พบคู่ต่อสู้ใหม่: ${nextEnemy.name}`, 'info');
+  };
+
+  const handleExecuteTacticalClash = (
+    action: 'combo_strike' | 'break_guard' | 'defend_counter',
+  ) => {
+    const res = executeTacticalClash(session, action);
+    if (!res.ok) {
+      showToast(res.message, 'error');
+      return;
+    }
+    if (res.victory) soundEngine.playLevelUp(settings.sfxEnabled);
+    else soundEngine.playItemUse(settings.sfxEnabled);
+
+    const stamped = { ...res.session, lastPlayedAt: new Date().toISOString() };
+    const finalSession = res.victory
+      ? dispatchStoryBusEvents(stamped, [
+          {
+            id: `evt-combat-${Date.now()}`,
+            type: 'combat_resolved',
+            sourceSystem: 'combat',
+            turn: stamped.turn,
+            summary: res.message,
+            payload: {
+              victory: true,
+              damageDealt: res.damageDealt,
+              comboName: res.comboTriggered?.name,
+              enemyName: session.tacticalState?.enemy?.name,
+            },
+          },
+        ]).session
+      : stamped;
+
+    setSession(applyMilestoneAchievements(finalSession));
+    pushFloatingPopups([
+      {
+        label: res.victory ? 'VICTORY!' : `${res.damageDealt} DMG`,
+        tone: res.victory ? 'level' : 'accent',
+      },
+    ]);
+    showToast(res.message, res.victory ? 'success' : 'info');
+  };
+
+  const handleUpgradeFacility = (facilityId: BaseFacilityId) => {
+    const res = upgradeBaseFacility(session, facilityId);
+    if (!res.ok) {
+      showToast(res.message, 'error');
+      return;
+    }
+    soundEngine.playMilestone(settings.sfxEnabled);
+    const stamped = { ...res.session, lastPlayedAt: new Date().toISOString() };
+    const busSynced = dispatchStoryBusEvents(stamped, [
+      {
+        id: `evt-base-${Date.now()}`,
+        type: 'base_upgraded',
+        sourceSystem: 'base',
+        turn: stamped.turn,
+        summary: res.message,
+        payload: { facilityId, facilityName: res.facilityName, level: res.newLevel },
+      },
+    ]).session;
+    setSession(applyMilestoneAchievements(busSynced));
+    pushFloatingPopups([{ label: `ฐาน Lv.${res.newLevel}!`, tone: 'level' }]);
+    showToast(res.message, 'success');
+  };
+
+  const handleClaimOutpost = (nodeId: string) => {
+    const res = claimStrongholdOutpost(session, nodeId);
+    if (!res.ok) {
+      showToast(res.message, 'error');
+      return;
+    }
+    soundEngine.playMilestone(settings.sfxEnabled);
+    const busSynced = dispatchStoryBusEvents(res.session, [
+      {
+        id: `evt-outpost-${Date.now()}`,
+        type: 'base_upgraded',
+        sourceSystem: 'base',
+        turn: res.session.turn,
+        summary: res.message,
+        payload: { nodeId },
+      },
+    ]).session;
+    setSession(applyMilestoneAchievements(busSynced));
+    showToast(res.message, 'success');
+  };
+
+  const handleDeduceCase = (caseId: string) => {
+    const res = deduceCaseTruth(session, caseId);
+    if (!res.ok) {
+      showToast(res.message, 'error');
+      return;
+    }
+    soundEngine.playLevelUp(settings.sfxEnabled);
+    const stamped = { ...res.session, lastPlayedAt: new Date().toISOString() };
+    const busSynced = dispatchStoryBusEvents(stamped, [
+      {
+        id: `evt-case-${Date.now()}`,
+        type: 'case_solved',
+        sourceSystem: 'investigation',
+        turn: stamped.turn,
+        summary: res.message,
+        payload: { caseTitle: res.solvedCase?.title },
+      },
+    ]).session;
+    setSession(applyMilestoneAchievements(busSynced));
+    pushFloatingPopups([{ label: 'CASE SOLVED!', tone: 'level' }]);
+    showToast(res.message, 'success');
+  };
+
+  const handleResolveNpcDrama = (eventId: string, choiceId: string) => {
+    const res = resolveNpcDramaChoice(session, eventId, choiceId);
+    if (!res.ok) {
+      showToast(res.message, 'error');
+      return;
+    }
+    soundEngine.playMilestone(settings.sfxEnabled);
+    const busSynced = dispatchStoryBusEvents(res.session, [
+      {
+        id: `evt-drama-${Date.now()}`,
+        type: 'npc_drama_resolved',
+        sourceSystem: 'npc_drama',
+        turn: res.session.turn,
+        summary: res.message,
+        payload: { eventId, choiceId },
+      },
+    ]).session;
+    setSession(applyMilestoneAchievements(busSynced));
+    showToast(res.message, 'success');
+  };
+
+  const handlePrivateChatSpecialAction = (
+    characterId: string,
+    action: PrivateChatSpecialAction,
+    itemName?: string,
+  ) => {
+    const res = performPrivateChatAction(session, characterId, action, itemName);
+    if (!res.ok) {
+      showToast(res.message, 'error');
+      return;
+    }
+    soundEngine.playItemUse(settings.sfxEnabled);
+    const events: StoryDomainEvent[] = [];
+    if (res.discoveredClueTitle) {
+      events.push({
+        id: `evt-chat-clue-${Date.now()}`,
+        type: 'clue_discovered',
+        sourceSystem: 'investigation',
+        turn: res.session.turn,
+        summary: `เบาะแสจากแชทส่วนตัว: ${res.discoveredClueTitle}`,
+        payload: { clueTitle: res.discoveredClueTitle },
+      });
+    } else {
+      events.push({
+        id: `evt-chat-act-${Date.now()}`,
+        type: 'relationship_changed',
+        sourceSystem: 'relationships',
+        turn: res.session.turn,
+        summary: res.message,
+        payload: { castId: characterId, delta: 4 },
+      });
+    }
+    const busSynced = dispatchStoryBusEvents(res.session, events).session;
+    setSession(applyMilestoneAchievements(busSynced));
+    showToast(res.message, 'success');
+  };
+
+  const handleToggleAchievementPerk = (perkId: string) => {
+    const res = toggleEquipAchievementPerk(session, perkId);
+    if (!res.ok) {
+      showToast(res.message, 'error');
+      return;
+    }
+    soundEngine.playItemUse(settings.sfxEnabled);
+    setSession({ ...res.session, lastPlayedAt: new Date().toISOString() });
+    showToast(res.message, 'success');
+  };
+
+  const handleResolveTravelEncounter = (choiceId: string) => {
+    const encounter = session.activeTravelEncounter;
+    if (!encounter) return;
+    const res = resolveTravelEncounter(session, encounter, choiceId);
+    if (!res.ok) {
+      showToast(res.message, 'error');
+      return;
+    }
+    soundEngine.playMilestone(settings.sfxEnabled);
+    const events: StoryDomainEvent[] = [
+      {
+        id: `evt-trav-enc-${Date.now()}`,
+        type: 'travel_encounter_resolved',
+        sourceSystem: 'map',
+        turn: res.session.turn,
+        summary: res.message,
+        payload: { nodeId: encounter.targetNodeId, nodeName: encounter.targetNodeName },
+      },
+      {
+        id: `evt-fog-${Date.now() + 1}`,
+        type: 'fog_cleared',
+        sourceSystem: 'map',
+        turn: res.session.turn,
+        summary: `เปิดหมอกแผนที่: ${encounter.targetNodeName}`,
+        payload: { nodeId: encounter.targetNodeId, nodeName: encounter.targetNodeName },
+      },
+    ];
+    if (res.discoveredClueTitle) {
+      events.push({
+        id: `evt-trav-clue-${Date.now() + 2}`,
+        type: 'clue_discovered',
+        sourceSystem: 'investigation',
+        turn: res.session.turn,
+        summary: `พบเบาะแสระหว่างทาง: ${res.discoveredClueTitle}`,
+        payload: { clueTitle: res.discoveredClueTitle },
+      });
+    }
+    const targetNode = res.session.map.nodes.find((n) => n.id === encounter.targetNodeId);
+    const syncedSceneKey = targetNode
+      ? inferSceneKeyForLocation(targetNode.name, targetNode.type, res.session.world, targetNode.sceneKey)
+      : res.session.sceneKey;
+    const busSession = dispatchStoryBusEvents(
+      {
+        ...res.session,
+        location: encounter.targetNodeName,
+        sceneKey: syncedSceneKey,
+        tacticalState: res.launchTactical
+          ? {
+              ...(res.session.tacticalState || {
+                active: true,
+                round: 1,
+                selectedSkillIds: res.session.rpg.skills.slice(0, 2).map((s) => s.id),
+                totalDamageDealt: 0,
+                victoriesCount: 0,
+              }),
+              active: true,
+              enemy: generateWorldEnemy(res.session),
+            }
+          : res.session.tacticalState,
+      },
+      events,
+    ).session;
+    setSession(applyMilestoneAchievements(busSession));
+    setStoryTab('stage');
+    showToast(res.message, res.launchTactical ? 'info' : 'success');
+  };
+
   const handleResumeHistory = (item: PlayHistoryItem) => {
     stopSpeech();
     setEditingFeedMsgId(null);
@@ -3102,6 +3551,17 @@ export default function App() {
       showToast(access.reason || `ไม่สามารถเดินทางเข้าสู่ "${node.name}" ได้ในขณะนี้`, 'error');
       return;
     }
+
+    const encounter = maybeCreateTravelEncounter(session, node, node.subLocations?.[0]?.id);
+    if (encounter) {
+      soundEngine.playItemUse(settings.sfxEnabled);
+      setSession((prev) => ({
+        ...prev,
+        activeTravelEncounter: encounter,
+      }));
+      return;
+    }
+
     const defaultSub = node.subLocations?.[0];
     const syncedSceneKey = inferSceneKeyForLocation(
       node.name,
@@ -3123,7 +3583,12 @@ export default function App() {
           currentSubLocationId: defaultSub?.id,
           nodes: session.map.nodes.map((n) =>
             n.id === node.id
-              ? { ...n, sceneKey: syncedSceneKey, visitCount: (n.visitCount || 0) + 1 }
+              ? {
+                  ...n,
+                  sceneKey: syncedSceneKey,
+                  visitCount: (n.visitCount || 0) + 1,
+                  explorationState: n.isCleared ? 'mastered' : 'charted',
+                }
               : n,
           ),
         },
@@ -3139,6 +3604,14 @@ export default function App() {
         turn: traveledWithTick.turn,
         summary: `เดินทางไปยัง ${locText}`,
         payload: { nodeId: node.id, locationName: locText },
+      },
+      {
+        id: `evt-fog-${Date.now() + 1}`,
+        type: 'fog_cleared',
+        sourceSystem: 'map',
+        turn: traveledWithTick.turn,
+        summary: `สำรวจพื้นที่: ${node.name}`,
+        payload: { nodeId: node.id, nodeName: node.name },
       },
     ]).session;
     setSession(traveledSynced);
@@ -4167,6 +4640,11 @@ export default function App() {
               disabled={isBusy}
             />
 
+            <LiveRippleStrip
+              logs={session.eventBusLogs || []}
+              onJumpToTab={(targetTab) => setStoryTab(targetTab)}
+            />
+
             {storyTab === 'stage' && (
               <>
             {/* Play Stage Controls & Episode Header */}
@@ -4684,6 +5162,18 @@ export default function App() {
               </>
             )}
 
+                {!session.storytellerPendingSetup && (
+                  <TacticalCombatTray
+                    session={session}
+                    isBusy={isBusy}
+                    onToggleSkill={handleToggleTacticalSkill}
+                    onExecuteClash={handleExecuteTacticalClash}
+                    onSpawnEnemy={handleSpawnTacticalEnemy}
+                    onChangePartyRole={handleChangePartyRole}
+                    onInjectNarrative={(summary) => handleSendAction(`*ผลปะทะยุทธวิธี: ${summary}*`)}
+                  />
+                )}
+
                 {/* Suggested Actions + Dice Check + Composer (Stage Only) */}
                 <section className="md:sticky md:bottom-0 z-20 bg-[var(--nl-bg)]/95 backdrop-blur-md pt-3 pb-2 border-t border-[var(--nl-border)] space-y-3">
                   {session.storytellerPendingSetup && (
@@ -4710,11 +5200,18 @@ export default function App() {
                           aria-label="เลือกค่าสเตตัสสำหรับทอยเต๋า"
                           className="rounded-lg bg-[var(--nl-surface)] border border-white/12 px-2 py-1 text-xs font-mono text-slate-200 focus:outline-none focus:border-[var(--nl-secondary)]"
                         >
-                          <option value="str">STR ({session.rpg.stats.str})</option>
-                          <option value="agi">AGI ({session.rpg.stats.agi})</option>
-                          <option value="int">INT ({session.rpg.stats.int})</option>
-                          <option value="cha">CHA ({session.rpg.stats.cha})</option>
-                          <option value="lck">LCK ({session.rpg.stats.lck})</option>
+                          {(() => {
+                            const eff = computeEffectiveStats(session).stats;
+                            return (
+                              <>
+                                <option value="str">STR ({eff.str})</option>
+                                <option value="agi">AGI ({eff.agi})</option>
+                                <option value="int">INT ({eff.int})</option>
+                                <option value="cha">CHA ({eff.cha})</option>
+                                <option value="lck">LCK ({eff.lck})</option>
+                              </>
+                            );
+                          })()}
                         </select>
                         <button
                           type="button"
@@ -4787,7 +5284,9 @@ export default function App() {
                         <AlertTriangle className="w-4 h-4 text-rose-400 shrink-0 mt-0.5" />
                         <div className="leading-relaxed">
                           <div className="font-semibold text-rose-200">
-                            เชื่อมต่อระบบ AI ฟรีไม่สำเร็จ {aiErrorBanner.status ? `(${aiErrorBanner.status})` : ''}
+                            {aiErrorBanner.code === 'FREE_TIER_UNAVAILABLE'
+                              ? 'โปรเจกต์ของ GEMINI_API_KEY ยังไม่รองรับ Free Tier (403)'
+                              : `เชื่อมต่อระบบ AI ฟรีไม่สำเร็จ ${aiErrorBanner.status ? `(${aiErrorBanner.status})` : ''}`}
                           </div>
                           <div className="text-rose-100/90">{aiErrorBanner.message}</div>
                         </div>
@@ -4997,6 +5496,10 @@ export default function App() {
                 onFuseSkills={handleFuseSkills}
                 onTrainSkill={handleTrainSkill}
                 onEvolveSkill={handleEvolveSkill}
+                onEquipGear={handleEquipGear}
+                onUnequipGear={handleUnequipGear}
+                onCraftRecipe={handleCraftRecipe}
+                onChangePartyRole={handleChangePartyRole}
               />
             )}
 
@@ -5083,6 +5586,7 @@ export default function App() {
                 onRemoveFamilyNode={handleRemoveFamilyNode}
                 onRemoveFamilyEdge={handleRemoveFamilyEdge}
                 onRenameClan={handleRenameClan}
+                onResolveNpcDrama={handleResolveNpcDrama}
               />
             )}
 
@@ -5165,6 +5669,7 @@ export default function App() {
               onUpdateNode={handleUpdateMapNode}
               onToggleRouteLink={handleToggleRouteLink}
               onDeleteNode={handleDeleteMapNode}
+              onClaimOutpost={handleClaimOutpost}
             />
 
             {/* Crystalized Memory Anchors (OOC Long-term Memory) */}
@@ -5356,6 +5861,7 @@ export default function App() {
                 selectedCharacterId={selectedCharModeId}
                 onSelectCharacter={setSelectedCharModeId}
                 onSendMessage={handleSendCharacterModeMessage}
+                onSpecialAction={handlePrivateChatSpecialAction}
                 isSending={isSendingCharChat}
                 onBackToStory={() => setStoryTab('stage')}
               />
@@ -5369,6 +5875,7 @@ export default function App() {
                 onPoliticalAction={handlePoliticalAction}
                 onBuyBag={handleBuyBag}
                 onTriggerPoliticalIncident={handleTriggerPoliticalIncident}
+                onUpgradeFacility={handleUpgradeFacility}
               />
             )}
 
@@ -5378,6 +5885,9 @@ export default function App() {
                 consequenceFlags={session.consequenceFlags || []}
                 storyBranches={session.storyBranches || []}
                 eventBusLogs={session.eventBusLogs || []}
+                investigationCases={session.investigationCases || []}
+                investigationClues={session.investigationClues || []}
+                onDeduceCase={handleDeduceCase}
                 onTriggerWorldTick={(mins) =>
                   handleAdvanceWorldTime(
                     mins,
@@ -5392,6 +5902,8 @@ export default function App() {
               <AchievementsPanel
                 achievements={session.achievements || []}
                 worldTitle={session.world.title}
+                session={session}
+                onTogglePerk={handleToggleAchievementPerk}
               />
             )}
           </div>
@@ -5505,6 +6017,18 @@ export default function App() {
         tone={confirmModal?.tone}
         onConfirm={() => confirmModal?.onConfirm()}
         onCancel={() => setConfirmModal(null)}
+      />
+
+      <TravelEncounterModal
+        encounter={session.activeTravelEncounter || null}
+        playerGold={session.rpg.gold}
+        onResolveChoice={handleResolveTravelEncounter}
+        onCancel={() =>
+          setSession((prev) => ({
+            ...prev,
+            activeTravelEncounter: null,
+          }))
+        }
       />
 
       {/* Toast Notification */}

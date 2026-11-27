@@ -14,7 +14,9 @@ import {
   computeRetryDelayMs,
   formatAiErrorSummary,
   isClientAbortedError,
+  isFreeTierUnavailableError,
   isGeminiPermanentKeyError,
+  isModelUnavailableError,
   isQuotaExhaustedError,
   isTimeoutError,
   isTransientAiError,
@@ -29,14 +31,21 @@ import {
   buildFreeModelAttemptOrder,
   clearAllProviderCooldowns,
   extractOpenAiSseDelta,
+  filterDiscoveredChatModels,
   getConfiguredProviders,
+  getDynamicFreeModelSpec,
   getFreeModelSpec,
   getGeminiQuotaCooldownInfo,
+  getKeyFingerprint,
   getProviderApiKey,
   getProviderStatuses,
+  isModelCooldownActive,
+  isProviderCooldownActive,
+  isProviderKeyBlocked,
   markModelCooldown,
   markProviderCooldown,
   markProviderKeyBlocked,
+  resolveEmptyAttemptsErrorCode,
   resolveFreeAiMode,
   type AiProviderId,
   type FreeModelAttempt,
@@ -234,7 +243,7 @@ async function generateContentWithRetry(
 
 function buildEngineLabel(provider: AiProviderId, modelId: string): string {
   const providerSpec = FREE_PROVIDER_SPECS[provider];
-  const modelSpec = getFreeModelSpec(modelId);
+  const modelSpec = getDynamicFreeModelSpec(provider, modelId);
   if (provider === 'gemini') {
     return `GEMINI · ${modelId.toUpperCase()}`;
   }
@@ -269,8 +278,19 @@ function isAccountLevelQuotaError(provider: AiProviderId, errMsg: string): boole
 
 function recordAttemptFailure(attempt: FreeModelAttempt, err: unknown, apiKey: string) {
   const msg = err instanceof Error ? err.message : String(err || '');
+  if (isModelUnavailableError(err)) {
+    markModelCooldown(attempt.model, `${attempt.model}_UNAVAILABLE`, 15 * 60_000);
+    return;
+  }
   if (isGeminiPermanentKeyError(err) && apiKey) {
-    markProviderKeyBlocked(attempt.provider, apiKey);
+    const freeTierMissing = isFreeTierUnavailableError(err);
+    markProviderKeyBlocked(
+      attempt.provider,
+      apiKey,
+      freeTierMissing ? 15 * 60_000 : 10 * 60_000,
+      Date.now(),
+      freeTierMissing ? 'FREE_TIER_UNAVAILABLE' : 'PERMISSION_DENIED',
+    );
     return;
   }
   if (isQuotaExhaustedError(err)) {
@@ -360,6 +380,87 @@ async function callOpenAiCompatibleText(params: {
   }
 }
 
+const discoveredModelsCache = new Map<string, { until: number; models: string[] }>();
+
+async function discoverProviderChatModels(
+  provider: AiProviderId,
+  apiKey: string,
+  signal?: AbortSignal,
+): Promise<string[]> {
+  if (provider === 'gemini' || !apiKey) return [];
+  const cacheKey = `${provider}:${getKeyFingerprint(apiKey)}`;
+  const cached = discoveredModelsCache.get(cacheKey);
+  if (cached && Date.now() < cached.until) {
+    return cached.models;
+  }
+
+  const endpoint = FREE_PROVIDER_SPECS[provider].endpoint;
+  if (!endpoint) return [];
+  const modelsEndpoint = endpoint.replace(/\/chat\/completions\/?$/, '/models');
+
+  try {
+    const res = await withTimeoutAndAbort(
+      (reqSignal) =>
+        fetch(modelsEndpoint, {
+          method: 'GET',
+          headers: getOpenAiHeaders(provider, apiKey),
+          signal: reqSignal,
+        }),
+      3500,
+      signal,
+      'MODELS_DISCOVERY_TIMEOUT',
+    );
+    if (!res.ok) return [];
+    const data = (await res.json().catch(() => null)) as {
+      data?: Array<{ id?: string }>;
+    } | null;
+    const rawIds = Array.isArray(data?.data)
+      ? data.data.map((entry) => String(entry?.id || '').trim()).filter(Boolean)
+      : [];
+    const filtered = filterDiscoveredChatModels(provider, rawIds);
+    discoveredModelsCache.set(cacheKey, {
+      until: Date.now() + 10 * 60_000,
+      models: filtered,
+    });
+    return filtered;
+  } catch {
+    return [];
+  }
+}
+
+async function injectDiscoveredFallbackModels(params: {
+  attempts: FreeModelAttempt[];
+  failedAttempt: FreeModelAttempt;
+  apiKey: string;
+  attemptedKeys: Set<string>;
+  discoveredProviders: Set<AiProviderId>;
+  signal?: AbortSignal;
+}) {
+  const { attempts, failedAttempt, apiKey, attemptedKeys, discoveredProviders, signal } = params;
+  if (failedAttempt.provider === 'gemini' || discoveredProviders.has(failedAttempt.provider)) {
+    return;
+  }
+  discoveredProviders.add(failedAttempt.provider);
+  const liveModels = await discoverProviderChatModels(failedAttempt.provider, apiKey, signal);
+  const existingKeys = new Set(attempts.map((a) => `${a.provider}:${a.model}`));
+  let added = 0;
+  for (const modelId of liveModels) {
+    const key = `${failedAttempt.provider}:${modelId}`;
+    if (existingKeys.has(key) || attemptedKeys.has(key) || isModelCooldownActive(modelId)) {
+      continue;
+    }
+    existingKeys.add(key);
+    attempts.push({
+      provider: failedAttempt.provider,
+      model: modelId,
+      spec: getDynamicFreeModelSpec(failedAttempt.provider, modelId),
+      isPrimary: false,
+    });
+    added += 1;
+    if (added >= 3) break;
+  }
+}
+
 async function generateFreeAiText(params: {
   settings: Record<string, unknown>;
   depth: 'high' | 'medium' | 'low';
@@ -380,11 +481,13 @@ async function generateFreeAiText(params: {
     preferredModel: params.settings?.geminiModel,
   });
   if (attempts.length === 0) {
-    throw new Error(mode === 'gemini' ? 'GEMINI_QUOTA_COOLDOWN_ACTIVE' : 'ALL_PROVIDERS_COOLDOWN');
+    throw new Error(resolveEmptyAttemptsErrorCode({ mode }));
   }
 
   const effectiveDepth = resolveAiThinkingDepth(params.settings?.aiThinkingDepth, params.depth);
   const timeoutMs = effectiveDepth === 'high' ? 32000 : PROVIDER_REQUEST_TIMEOUT_MS;
+  const attemptedKeys = new Set<string>();
+  const discoveredProviders = new Set<AiProviderId>();
   let lastError: unknown;
 
   for (let i = 0; i < attempts.length; i += 1) {
@@ -393,7 +496,15 @@ async function generateFreeAiText(params: {
     }
     const attempt = attempts[i];
     const apiKey = getProviderApiKey(attempt.provider);
-    if (!apiKey) continue;
+    if (
+      !apiKey ||
+      isProviderKeyBlocked(attempt.provider, apiKey) ||
+      isProviderCooldownActive(attempt.provider) ||
+      isModelCooldownActive(attempt.model)
+    ) {
+      continue;
+    }
+    attemptedKeys.add(`${attempt.provider}:${attempt.model}`);
 
     try {
       if (attempt.provider === 'gemini') {
@@ -439,16 +550,45 @@ async function generateFreeAiText(params: {
         throw err;
       }
       recordAttemptFailure(attempt, err, apiKey);
-      if (i < attempts.length - 1) {
+      if (isModelUnavailableError(err)) {
+        await injectDiscoveredFallbackModels({
+          attempts,
+          failedAttempt: attempt,
+          apiKey,
+          attemptedKeys,
+          discoveredProviders,
+          signal: params.signal,
+        });
+      }
+      const nextEligible = attempts.slice(i + 1).find((candidate) => {
+        const cKey = getProviderApiKey(candidate.provider);
+        return (
+          Boolean(cKey) &&
+          !isProviderKeyBlocked(candidate.provider, cKey) &&
+          !isProviderCooldownActive(candidate.provider) &&
+          !isModelCooldownActive(candidate.model)
+        );
+      });
+      if (nextEligible) {
         console.log(
-          `[Novus Luminum AI Failover] ${attempt.provider}/${attempt.model} -> ${attempts[i + 1].provider}/${attempts[i + 1].model} (${formatAiErrorSummary(err)})`,
+          `[Novus Luminum AI Failover] ${attempt.provider}/${attempt.model} -> ${nextEligible.provider}/${nextEligible.model} (${formatAiErrorSummary(err)})`,
         );
       }
     }
   }
 
-  throw lastError || new Error('ALL_PROVIDERS_COOLDOWN');
+  throw lastError || new Error(resolveEmptyAttemptsErrorCode({ mode }));
 }
+
+const KEY_CONFIGURATION_NOTICE_CODES = new Set([
+  'MISSING_API_KEY',
+  'FREE_TIER_UNAVAILABLE',
+  'MISSING_OR_INVALID_KEY_SCOPE',
+  'INVALID_KEY',
+  'PERMISSION_DENIED',
+  'MODEL_UNAVAILABLE',
+  'RATE_LIMITED',
+]);
 
 function handleApiError(res: express.Response, err: unknown, signal?: AbortSignal) {
   if (isClientAbortedError(err, signal) || res.writableEnded) {
@@ -456,7 +596,7 @@ function handleApiError(res: express.Response, err: unknown, signal?: AbortSigna
     return;
   }
   const payload = resolveApiErrorPayload(err);
-  if (payload.code === 'MISSING_API_KEY') {
+  if (KEY_CONFIGURATION_NOTICE_CODES.has(payload.code)) {
     console.warn('[Novus Luminum AI Notice]', payload.code, payload.detail || payload.error);
   } else {
     console.error('[Novus Luminum AI Error]', payload.code, payload.detail || payload.error);
@@ -1320,14 +1460,26 @@ ${buildDialogueDirectives(settings, effectiveAdult.enabled, effectiveAdult)}
         preferredModel: ctx.settings?.geminiModel,
       });
       if (attempts.length === 0) {
-        throw new Error(mode === 'gemini' ? 'GEMINI_QUOTA_COOLDOWN_ACTIVE' : 'ALL_PROVIDERS_COOLDOWN');
+        throw new Error(resolveEmptyAttemptsErrorCode({ mode }));
       }
 
       let emittedFromPrevious = false;
       let lastErr: unknown;
+      const attemptedKeys = new Set<string>();
+      const discoveredProviders = new Set<AiProviderId>();
 
       for (let i = 0; i < attempts.length; i += 1) {
         const attempt = attempts[i];
+        const attemptKey = getProviderApiKey(attempt.provider);
+        if (
+          !attemptKey ||
+          isProviderKeyBlocked(attempt.provider, attemptKey) ||
+          isProviderCooldownActive(attempt.provider) ||
+          isModelCooldownActive(attempt.model)
+        ) {
+          continue;
+        }
+        attemptedKeys.add(`${attempt.provider}:${attempt.model}`);
         const depthForAttempt =
           attempt.provider === 'gemini' &&
           (attempt.model === 'gemini-3.1-flash-lite' || i > 0)
@@ -1343,25 +1495,44 @@ ${buildDialogueDirectives(settings, effectiveAdult.enabled, effectiveAdult)}
           if (isClientAbortedError(err, ac.signal)) {
             throw err;
           }
+          if (isModelUnavailableError(err)) {
+            await injectDiscoveredFallbackModels({
+              attempts,
+              failedAttempt: attempt,
+              apiKey: attemptKey,
+              attemptedKeys,
+              discoveredProviders,
+              signal: ac.signal,
+            });
+          }
           emittedFromPrevious =
             emittedFromPrevious || Boolean((err as { __emittedAny?: boolean })?.__emittedAny);
-          if (i < attempts.length - 1) {
+          const nextEligible = attempts.slice(i + 1).find((candidate) => {
+            const cKey = getProviderApiKey(candidate.provider);
+            return (
+              Boolean(cKey) &&
+              !isProviderKeyBlocked(candidate.provider, cKey) &&
+              !isProviderCooldownActive(candidate.provider) &&
+              !isModelCooldownActive(candidate.model)
+            );
+          });
+          if (nextEligible) {
             console.log(
-              `[Novus Luminum Stream Failover] ${attempt.provider}/${attempt.model} -> ${attempts[i + 1].provider}/${attempts[i + 1].model} (${formatAiErrorSummary(err)})`,
+              `[Novus Luminum Stream Failover] ${attempt.provider}/${attempt.model} -> ${nextEligible.provider}/${nextEligible.model} (${formatAiErrorSummary(err)})`,
             );
             continue;
           }
         }
       }
 
-      throw lastErr || new Error('ALL_PROVIDERS_COOLDOWN');
+      throw lastErr || new Error(resolveEmptyAttemptsErrorCode({ mode }));
     } catch (err) {
       if (isClientAbortedError(err, ac.signal) || res.writableEnded) {
         if (!res.writableEnded) res.end();
         return;
       }
       const payload = resolveApiErrorPayload(err);
-      if (payload.code === 'MISSING_API_KEY') {
+      if (KEY_CONFIGURATION_NOTICE_CODES.has(payload.code)) {
         console.warn('[Novus Luminum Stream Notice]', payload.code, payload.detail || payload.error);
       } else {
         console.error('[Novus Luminum Stream Error]', payload.code, payload.detail || payload.error);

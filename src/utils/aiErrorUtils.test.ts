@@ -4,8 +4,10 @@ import {
   computeRetryDelayMs,
   formatAiErrorSummary,
   isClientAbortedError,
+  isFreeTierUnavailableError,
   isGeminiFallbackEligibleError,
   isGeminiPermanentKeyError,
+  isModelUnavailableError,
   isQuotaExhaustedError,
   isTransientAiError,
   resolveApiErrorPayload,
@@ -107,4 +109,39 @@ test('formatAiErrorSummary and resolveApiErrorPayload handle multi-provider keys
   const allCoolPayload = resolveApiErrorPayload(new Error('ALL_PROVIDERS_COOLDOWN'));
   assert.equal(allCoolPayload.status, 429);
   assert.equal(allCoolPayload.code, 'RATE_LIMITED');
+});
+
+test('model_not_found / inaccessible model errors trigger fallback without blocking provider API keys', () => {
+  const err404 = new Error(
+    'HTTP 404: {"error":{"message":"The model `llama-3.1-8b-instant` does not exist or you do not have access to it.","type":"invalid_request_error","code":"model_not_found"}}',
+  );
+  const err400 = new Error(
+    'HTTP 400: {"error":{"code":"model_not_found","message":"The model `llama-3.1-8b-instant` does not exist or you do not have access to it."}}',
+  );
+
+  for (const err of [err404, err400]) {
+    assert.equal(isModelUnavailableError(err), true);
+    assert.equal(isGeminiPermanentKeyError(err), false);
+    assert.equal(isGeminiFallbackEligibleError(err), true);
+    const payload = resolveApiErrorPayload(err);
+    assert.equal(payload.code, 'MODEL_UNAVAILABLE');
+  }
+});
+
+test('FREE_TIER_UNAVAILABLE 403 error maps to FREE_TIER_UNAVAILABLE and marks key blocked with Secrets guidance', () => {
+  const errFreeTier = new Error(
+    '403 PERMISSION_DENIED The Gemini API free tier is not available for this project. To use the Gemini API, please set up billing to upgrade to the paid tier at https://aistudio.google.com/billing.',
+  );
+  assert.equal(isFreeTierUnavailableError(errFreeTier), true);
+  assert.equal(isGeminiPermanentKeyError(errFreeTier), true);
+  assert.equal(isGeminiFallbackEligibleError(errFreeTier), true);
+
+  const payload = resolveApiErrorPayload(errFreeTier);
+  assert.equal(payload.status, 403);
+  assert.equal(payload.code, 'FREE_TIER_UNAVAILABLE');
+  assert.match(payload.error, /Settings > Secrets/);
+
+  const blockedPayload = resolveApiErrorPayload(new Error('GEMINI_FREE_TIER_UNAVAILABLE'));
+  assert.equal(blockedPayload.status, 403);
+  assert.equal(blockedPayload.code, 'FREE_TIER_UNAVAILABLE');
 });

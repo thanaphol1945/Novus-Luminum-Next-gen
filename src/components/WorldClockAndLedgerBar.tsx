@@ -19,11 +19,14 @@ import {
 import type {
   ConsequenceFlag,
   EventBusLogEntry,
+  InvestigationCase,
+  InvestigationClue,
   StoryBranchRecord,
   WorldClockState,
   WorldEventCategory,
   WorldEventLedgerEntry,
 } from '../types';
+import { InvestigationBoardPanel } from './InvestigationBoardPanel';
 import {
   formatWorldClockThai,
   getMinutesForRestUntilMorning,
@@ -151,6 +154,9 @@ interface WorldEventsLedgerViewProps {
   consequenceFlags: ConsequenceFlag[];
   storyBranches: StoryBranchRecord[];
   eventBusLogs?: EventBusLogEntry[];
+  investigationCases?: InvestigationCase[];
+  investigationClues?: InvestigationClue[];
+  onDeduceCase?: (caseId: string) => void;
   onTriggerWorldTick: (minutes: number) => void;
 }
 
@@ -159,6 +165,9 @@ export const WorldEventsLedgerView: React.FC<WorldEventsLedgerViewProps> = ({
   consequenceFlags,
   storyBranches,
   eventBusLogs = [],
+  investigationCases = [],
+  investigationClues = [],
+  onDeduceCase,
   onTriggerWorldTick,
 }) => {
   const [selectedCategory, setSelectedCategory] = useState<'all' | WorldEventCategory>('all');
@@ -170,6 +179,14 @@ export const WorldEventsLedgerView: React.FC<WorldEventsLedgerViewProps> = ({
 
   return (
     <div className="space-y-4">
+      {(investigationCases.length > 0 || investigationClues.length > 0) && onDeduceCase && (
+        <InvestigationBoardPanel
+          cases={investigationCases}
+          clues={investigationClues}
+          onDeduceCase={onDeduceCase}
+        />
+      )}
+
       <div className="rounded-2xl border border-white/10 bg-[#111521] p-4">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div>

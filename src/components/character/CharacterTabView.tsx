@@ -10,6 +10,8 @@ import {
 } from 'lucide-react';
 import type {
   AppSettings,
+  EquipmentSlot,
+  PartyRole,
   QuestCategory,
   RpgStats,
   SessionState,
@@ -22,9 +24,11 @@ import {
   normalizeStatMastery,
 } from '../../utils/dynamicRpgEngine';
 import { getOverallStatRank, getStatRank } from '../../utils/simulationEngine';
+import { computeEffectiveStats } from '../../utils/tactical/combatEngine';
 import { VOICE_TONE_OPTIONS, normalizeVoiceToneId } from '../../utils/voiceTone';
 import { AnimePortrait } from '../AnimePortrait';
 import { SystemFusionPanel } from '../SystemFusionPanel';
+import { GearAndCraftingSection } from './GearAndCraftingSection';
 
 interface CharacterTabViewProps {
   session: SessionState;
@@ -48,6 +52,10 @@ interface CharacterTabViewProps {
   onFuseSkills: (skillIdA: string, skillIdB: string) => void;
   onTrainSkill: (skillId: string) => void;
   onEvolveSkill: (skillId: string) => void;
+  onEquipGear?: (gearId: string) => void;
+  onUnequipGear?: (slot: EquipmentSlot) => void;
+  onCraftRecipe?: (recipeId: string) => void;
+  onChangePartyRole?: (memberId: string, role: PartyRole) => void;
 }
 
 export const CharacterTabView: React.FC<CharacterTabViewProps> = ({
@@ -72,8 +80,13 @@ export const CharacterTabView: React.FC<CharacterTabViewProps> = ({
   onFuseSkills,
   onTrainSkill,
   onEvolveSkill,
+  onEquipGear,
+  onUnequipGear,
+  onCraftRecipe,
+  onChangePartyRole,
 }) => {
   const [questCategoryFilter, setQuestCategoryFilter] = useState<'all' | QuestCategory>('all');
+  const effectiveStats = computeEffectiveStats(session);
 
   const isBlankOrigin = Boolean(session.world?.isStorytellerBlank);
   const showRaceCodex = !isBlankOrigin || (session.races || []).length > 0;
@@ -286,10 +299,17 @@ export const CharacterTabView: React.FC<CharacterTabViewProps> = ({
                 <div className="flex items-center justify-center gap-1 text-[11px] font-mono text-slate-400">
                   <span>{label}</span>
                   <span>·</span>
-                  <span className="text-[var(--nl-secondary)]">{getStatRank(val)}</span>
+                  <span className="text-[var(--nl-secondary)]">
+                    {getStatRank(effectiveStats.stats[statKey])}
+                  </span>
                 </div>
                 <div className="text-base font-semibold font-mono tabular-nums text-white">
-                  {val}
+                  {effectiveStats.stats[statKey]}
+                  {effectiveStats.stats[statKey] > val && (
+                    <span className="ml-1 text-[11px] text-emerald-300">
+                      (+{effectiveStats.stats[statKey] - val})
+                    </span>
+                  )}
                 </div>
                 <div className="space-y-1 text-left pt-0.5">
                   <div className="flex items-center justify-between text-[10px] font-mono tabular-nums text-slate-400">
@@ -720,6 +740,17 @@ export const CharacterTabView: React.FC<CharacterTabViewProps> = ({
           </div>
         )}
       </section>
+
+      {onEquipGear && onUnequipGear && onCraftRecipe && onChangePartyRole && (
+        <GearAndCraftingSection
+          session={session}
+          onEquipGear={onEquipGear}
+          onUnequipGear={onUnequipGear}
+          onCraftRecipe={onCraftRecipe}
+          onChangePartyRole={onChangePartyRole}
+          onOpenEconomyTab={onOpenEconomyTab}
+        />
+      )}
 
       <SystemFusionPanel
         session={session}

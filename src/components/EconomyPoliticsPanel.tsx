@@ -19,7 +19,11 @@ import {
   getCurrentRealmAndSubLocation,
   getEffectiveTaxRate,
 } from '../utils/simulationEngine';
-import type { SessionState } from '../types';
+import {
+  buildInitialStronghold,
+  computeStrongholdBonuses,
+} from '../utils/crafting/craftingAndBaseEngine';
+import type { BaseFacilityId, SessionState } from '../types';
 
 interface EconomyPoliticsPanelProps {
   session: SessionState;
@@ -35,6 +39,7 @@ interface EconomyPoliticsPanelProps {
     kind: 'assassination' | 'treaty' | 'scandal',
     targetFactionId?: string,
   ) => void;
+  onUpgradeFacility?: (facilityId: BaseFacilityId) => void;
 }
 
 const METER_COLORS: Record<string, string> = {
@@ -52,11 +57,15 @@ export const EconomyPoliticsPanel: React.FC<EconomyPoliticsPanelProps> = ({
   onBuyBag,
   onPoliticalAction,
   onTriggerPoliticalIncident,
+  onUpgradeFacility,
 }) => {
   const [enterpriseName, setEnterpriseName] = useState('');
   const [investAmount, setInvestAmount] = useState(40);
   const [activeSection, setActiveSection] = useState<'both' | 'economy' | 'politics'>('both');
 
+  const stronghold =
+    session.stronghold || buildInitialStronghold(session.map?.nodes, session.world);
+  const strongholdBonuses = computeStrongholdBonuses(stronghold);
   const economy = session.economy;
   const politics = session.politics;
   const { currentNode, currentRealm, currentSubLocation } = getCurrentRealmAndSubLocation(session);
@@ -141,6 +150,77 @@ export const EconomyPoliticsPanel: React.FC<EconomyPoliticsPanelProps> = ({
           </div>
         </div>
       </section>
+
+      {/* STRONGHOLD & BASE BUILDING */}
+      {onUpgradeFacility && (
+        <section
+          data-testid="stronghold-panel"
+          className="rounded-2xl bg-[var(--nl-surface)] border border-white/10 p-5 space-y-4"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-white/10">
+            <div>
+              <h3 className="text-sm font-semibold text-white flex items-center gap-2">
+                <Building2 className="w-4 h-4 text-amber-300" />
+                <span>{stronghold.name} · ฐานที่มั่นและสิ่งปลูกสร้าง (Stronghold)</span>
+              </h3>
+              <p className="text-xs text-slate-400 mt-0.5">
+                ตั้งอยู่ที่ {stronghold.outpostNodeName} · ปันผล +{strongholdBonuses.passiveGoldPerTick}G/Tick · ส่วนลดคราฟต์ {strongholdBonuses.craftingDiscountPercent}% · ฟื้น HP +{strongholdBonuses.passiveHealHp}
+              </p>
+            </div>
+            <span className="text-xs font-mono tabular-nums text-amber-300">
+              ระดับฐานรวม Lv.{stronghold.totalLevel}
+            </span>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
+            {stronghold.facilities.map((fac) => {
+              const maxed = fac.level >= fac.maxLevel;
+              const canAfford = session.rpg.gold >= fac.upgradeGoldCost;
+              return (
+                <div
+                  key={fac.id}
+                  className="rounded-xl bg-[var(--nl-bg)] border border-white/10 p-3 flex flex-col justify-between gap-3"
+                >
+                  <div className="space-y-1.5">
+                    <div className="flex items-start justify-between gap-2">
+                      <span className="text-xs font-semibold text-white leading-snug">
+                        {fac.name}
+                      </span>
+                      <span className="text-[11px] font-mono tabular-nums text-[var(--nl-secondary)] shrink-0">
+                        Lv.{fac.level}/{fac.maxLevel}
+                      </span>
+                    </div>
+                    <div className="h-1.5 rounded-full bg-white/10 overflow-hidden">
+                      <div
+                        className="h-full rounded-full bg-amber-400 transition-all duration-300"
+                        style={{ width: `${Math.round((fac.level / Math.max(1, fac.maxLevel)) * 100)}%` }}
+                      />
+                    </div>
+                    <p className="text-[11px] text-slate-300 leading-relaxed">{fac.bonusSummary}</p>
+                  </div>
+
+                  <button
+                    type="button"
+                    disabled={maxed || !canAfford}
+                    onClick={() => onUpgradeFacility(fac.id)}
+                    className={`w-full py-1.5 px-2.5 rounded-lg text-xs font-medium whitespace-nowrap transition-colors ${
+                      maxed
+                        ? 'bg-emerald-500/15 border border-emerald-400/30 text-emerald-300 cursor-default'
+                        : canAfford
+                          ? 'bg-[var(--nl-accent)] hover:bg-[var(--nl-accent-hover)] text-white'
+                          : 'bg-white/5 border border-white/10 text-slate-400 cursor-not-allowed'
+                    }`}
+                  >
+                    {maxed
+                      ? 'ระดับสูงสุดแล้ว'
+                      : `อัปเกรด (${fac.upgradeGoldCost} ${economy?.currencyName || 'G'})`}
+                  </button>
+                </div>
+              );
+            })}
+          </div>
+        </section>
+      )}
 
       {/* ECONOMY SECTION */}
       {economy && (activeSection === 'both' || activeSection === 'economy') && (

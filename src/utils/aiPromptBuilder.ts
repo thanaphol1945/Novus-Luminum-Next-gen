@@ -137,6 +137,10 @@ const SHARED_STATE_JSON_SCHEMA = `{
   "newMemory": "",
   "newLore": null,
   "mapNode": null,
+  "newClues": [],
+  "tacticalEnemyHint": null,
+  "npcDramaTriggered": null,
+  "craftedLoot": [],
   "suggestedActions": [
     { "emoji": "🔥", "emotionTag": "ดุดัน · พร้อมปะทะ", "emotionTone": "action", "text": "*การกระทำ* \\"คำพูด\\"", "linkedStat": "str" },
     { "emoji": "🔍", "emotionTag": "สุขุม · วิเคราะห์", "emotionTone": "mystery", "text": "*การกระทำ* \\"คำพูด\\"", "linkedStat": "int" },
@@ -411,14 +415,22 @@ export function buildTurnPromptContext(body: Record<string, unknown>): TurnPromp
           .join(', ')}`
       : '(ยังไม่มีเครือญาติเพิ่ม)';
 
+  const equippedGearList = Array.isArray(session.equippedGear)
+    ? (session.equippedGear as Array<Record<string, unknown>>).map((g) => `${g.name}[${g.slot}]`).join(', ')
+    : '';
+  const openCasesList = Array.isArray(session.openCases)
+    ? (session.openCases as Array<Record<string, unknown>>).map((c) => `${c.title}(${c.cluesHeld}/${c.requiredClues})`).join(', ')
+    : '';
+  const strongholdInfo = (session.stronghold as Record<string, unknown> | null);
+
   const baseDirectorContext = `คุณคือผู้กำกับอนิเมะ RPG ของ "Novus Luminum" (Living World Sandbox)
 โลก: ${world.title} (${world.genre || ''}) | สเกล: ${worldScale} | กฎ: ${truncateText(world.worldRules || 'สมเหตุสมผล', 180)} | พลัง: ${truncateText(world.powerSystem || '', 160)}${universePrompt ? `\nอัตลักษณ์จักรวาล: ${universePrompt}` : ''}${outerWorldConcept ? `\nสิ่งที่อยู่นอกโลก/เบื้องหลังมิติ: ${outerWorldConcept}` : ''}${world.worldBoundaries ? `\n${unboundCreativity ? 'แนวทางอ้างอิง' : 'ขอบเขตโลก'}: ${truncateText(world.worldBoundaries, 180)}` : ''}
 เวลาและอากาศโลก: ${clockSummary}
 เผ่าพันธุ์ที่รู้จัก: ${racesSummary}
 ฉาก: ${session.location} | ${mapSummary} | ARC ${session.arcNumber || 1} EP.${session.episodeNumber || 1} (T.${session.turnsInEpisode || 1})
 เป้าหมาย: ${session.objective}
-ไอเทม(${currentItemsCount}/${maxInvSlots}): ${Array.isArray(session.items) && session.items.length ? (session.items as string[]).join(', ') : 'ไม่มี'}
-เศรษฐกิจ: ${economySummary} | การเมือง: ${politicsSummary}
+ไอเทม(${currentItemsCount}/${maxInvSlots}): ${Array.isArray(session.items) && session.items.length ? (session.items as string[]).join(', ') : 'ไม่มี'}${equippedGearList ? ` | อุปกรณ์สวมใส่: ${equippedGearList}` : ''}${strongholdInfo ? ` | ฐานที่มั่น: ${strongholdInfo.name} (Lv.${strongholdInfo.totalLevel})` : ''}
+เศรษฐกิจ: ${economySummary} | การเมือง: ${politicsSummary}${openCasesList ? ` | คดีสืบสวนที่เปิดอยู่: ${openCasesList}` : ''}
 สายเลือด & ตระกูล: ${familySummary}
 เหตุการณ์โลก (World Event Ledger):
 ${eventsSummary}
@@ -609,6 +621,72 @@ export function sanitizeServerTurnResult(
           }
         : {}),
     };
+  }
+
+  if (Array.isArray(parsed.newClues)) {
+    out.newClues = parsed.newClues
+      .filter((c): c is Record<string, unknown> => Boolean(c && typeof c === 'object'))
+      .map((c) => ({
+        title: coerceToText(c.title),
+        detail: coerceToText(c.detail),
+        sourceLabel: coerceToText(c.sourceLabel) || 'เบาะแสจากเนื้อเรื่อง',
+        reliability:
+          c.reliability === 'verified' || c.reliability === 'rumor' ? c.reliability : 'corroborated',
+        relatedNpcName: c.relatedNpcName ? coerceToText(c.relatedNpcName) : undefined,
+      }))
+      .filter((c) => c.title.length > 0);
+  }
+
+  if (parsed.tacticalEnemyHint && typeof parsed.tacticalEnemyHint === 'object') {
+    const hint = parsed.tacticalEnemyHint as Record<string, unknown>;
+    const name = coerceToText(hint.name);
+    if (name) {
+      out.tacticalEnemyHint = {
+        name,
+        archetype: coerceToText(hint.archetype) || 'duelist',
+        weaknessStat: ['str', 'agi', 'int', 'cha', 'lck'].includes(String(hint.weaknessStat))
+          ? String(hint.weaknessStat)
+          : 'str',
+        intentLabel: coerceToText(hint.intentLabel) || 'เตรียมโจมตี',
+      };
+    }
+  }
+
+  if (parsed.npcDramaTriggered && typeof parsed.npcDramaTriggered === 'object') {
+    const drama = parsed.npcDramaTriggered as Record<string, unknown>;
+    const title = coerceToText(drama.title);
+    if (title) {
+      out.npcDramaTriggered = {
+        kind:
+          drama.kind === 'jealousy' ||
+          drama.kind === 'romance_milestone' ||
+          drama.kind === 'betrayal' ||
+          drama.kind === 'alliance'
+            ? drama.kind
+            : 'rivalry',
+        title,
+        summary: coerceToText(drama.summary) || title,
+        involvedNames: coerceToStringArray(drama.involvedNames),
+      };
+    }
+  }
+
+  if (Array.isArray(parsed.craftedLoot)) {
+    out.craftedLoot = parsed.craftedLoot
+      .filter((g): g is Record<string, unknown> => Boolean(g && typeof g === 'object'))
+      .map((g) => ({
+        name: coerceToText(g.name),
+        slot: ['weapon', 'armor', 'accessory', 'relic'].includes(String(g.slot))
+          ? String(g.slot)
+          : 'accessory',
+        rarity: ['Common', 'Uncommon', 'Rare', 'Epic', 'Mythic'].includes(String(g.rarity))
+          ? String(g.rarity)
+          : 'Uncommon',
+        description: coerceToText(g.description) || 'อุปกรณ์ที่ค้นพบระหว่างเหตุการณ์',
+        statBonuses:
+          g.statBonuses && typeof g.statBonuses === 'object' ? g.statBonuses : { str: 1 },
+      }))
+      .filter((g) => g.name.length > 0);
   }
 
   out.engineLabel = engineLabel;

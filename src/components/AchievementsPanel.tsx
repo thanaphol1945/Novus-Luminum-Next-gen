@@ -1,6 +1,12 @@
 import React, { useMemo, useState } from 'react';
-import { Award, Sparkles, Trophy, X } from 'lucide-react';
-import type { AchievementCategory, AchievementEntry, AchievementRarity } from '../types';
+import { Award, ShieldCheck, Sparkles, Trophy, X } from 'lucide-react';
+import type { AchievementCategory, AchievementEntry, AchievementRarity, SessionState } from '../types';
+import {
+  ACHIEVEMENT_PERK_CATALOG,
+  MAX_EQUIPPED_PERK_SLOTS,
+  computeMasteryTracks,
+  getUnlockedAchievementPerks,
+} from '../utils/achievements/perkEngine';
 
 const RARITY_COLOR: Record<AchievementRarity, string> = {
   Common: 'text-slate-300',
@@ -24,14 +30,32 @@ const CATEGORY_LABEL: Record<'all' | AchievementCategory, string> = {
 interface AchievementsPanelProps {
   achievements: AchievementEntry[];
   worldTitle: string;
+  session?: SessionState;
+  onTogglePerk?: (perkId: string) => void;
 }
 
 export const AchievementsPanel: React.FC<AchievementsPanelProps> = ({
   achievements,
   worldTitle,
+  session,
+  onTogglePerk,
 }) => {
   const [filterCat, setFilterCat] = useState<'all' | AchievementCategory>('all');
   const [onlyDynamic, setOnlyDynamic] = useState(false);
+
+  const unlockedPerks = useMemo(
+    () => getUnlockedAchievementPerks(achievements),
+    [achievements],
+  );
+  const unlockedPerkIds = useMemo(
+    () => new Set(unlockedPerks.map((p) => p.id)),
+    [unlockedPerks],
+  );
+  const equippedPerkIds = session?.equippedPerkIds || [];
+  const masteryTracks = useMemo(
+    () => (session ? computeMasteryTracks(session) : []),
+    [session],
+  );
 
   const filtered = useMemo(() => {
     return achievements.filter((a) => {
@@ -136,6 +160,117 @@ export const AchievementsPanel: React.FC<AchievementsPanelProps> = ({
               </div>
             </article>
           ))}
+        </div>
+      )}
+
+      {/* Chronicle Mastery Tracks & Equippable Perks */}
+      {session && (
+        <div className="space-y-5 pt-4 border-t border-white/10">
+          <div className="space-y-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h3 className="text-xs sm:text-sm font-semibold text-white flex items-center gap-2">
+                <ShieldCheck className="w-4 h-4 text-[var(--nl-secondary)]" />
+                <span>เส้นทางความเชี่ยวชาญ 6 ศาสตร์ (Chronicle Mastery Tracks)</span>
+              </h3>
+              <span className="text-[11px] font-mono tabular-nums text-slate-400">
+                เชื่อมโยงความก้าวหน้าจากทุกหมวดใน Story
+              </span>
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+              {masteryTracks.map((track) => {
+                const pct = Math.min(100, Math.round((track.current / Math.max(1, track.target)) * 100));
+                return (
+                  <div
+                    key={track.id}
+                    className="rounded-xl bg-[var(--nl-bg)] border border-white/10 p-3 space-y-1.5"
+                  >
+                    <div className="flex items-center justify-between gap-2 text-xs">
+                      <span className="font-semibold text-white truncate">{track.label}</span>
+                      <span className="font-mono tabular-nums text-amber-300 whitespace-nowrap shrink-0">
+                        Tier {track.tier}/3
+                      </span>
+                    </div>
+                    <div className="text-[11px] text-slate-400">
+                      {track.domain} · {track.summary}
+                    </div>
+                    <div className="h-1.5 rounded-full bg-white/10 overflow-hidden">
+                      <div
+                        className="h-full rounded-full bg-[var(--nl-secondary)] transition-all duration-300"
+                        style={{ width: `${pct}%` }}
+                      />
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+
+          <div className="space-y-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h3 className="text-xs sm:text-sm font-semibold text-white flex items-center gap-2">
+                <Sparkles className="w-4 h-4 text-amber-300" />
+                <span>Chronicle Perks ที่ติดตั้งได้ (ติดตั้งแล้ว {equippedPerkIds.length}/{MAX_EQUIPPED_PERK_SLOTS})</span>
+              </h3>
+              <span className="text-[11px] text-slate-400">
+                Perk ที่ติดตั้งจะบวกค่าสเตตัสและโบนัสเข้าตัวละครและการต่อสู้จริงทันที
+              </span>
+            </div>
+            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
+              {ACHIEVEMENT_PERK_CATALOG.map((perk) => {
+                const isUnlocked = unlockedPerkIds.has(perk.id);
+                const isEquipped = equippedPerkIds.includes(perk.id);
+                return (
+                  <div
+                    key={perk.id}
+                    className={`rounded-xl border p-3.5 flex flex-col justify-between gap-2.5 ${
+                      isEquipped
+                        ? 'bg-[var(--nl-accent)]/15 border-[var(--nl-accent)]/55'
+                        : 'bg-[var(--nl-bg)] border-white/10'
+                    }`}
+                  >
+                    <div className="space-y-1">
+                      <div className="flex items-center justify-between gap-2 text-xs">
+                        <span className="font-semibold text-white">{perk.name}</span>
+                        <span
+                          className={`font-mono text-[11px] whitespace-nowrap shrink-0 ${
+                            isEquipped
+                              ? 'text-emerald-300'
+                              : isUnlocked
+                                ? 'text-sky-300'
+                                : 'text-slate-500'
+                          }`}
+                        >
+                          {isEquipped ? 'ใช้งานอยู่' : isUnlocked ? 'ปลดล็อกแล้ว' : 'ยังไม่ปลดล็อก'}
+                        </span>
+                      </div>
+                      <p className="text-[11px] text-slate-300 leading-relaxed">{perk.description}</p>
+                    </div>
+
+                    {onTogglePerk && (
+                      <button
+                        type="button"
+                        disabled={!isUnlocked}
+                        onClick={() => onTogglePerk(perk.id)}
+                        className={`w-full rounded-lg py-1.5 px-3 text-xs font-medium whitespace-nowrap transition-colors ${
+                          isEquipped
+                            ? 'bg-rose-500/20 border border-rose-400/40 text-rose-200 hover:bg-rose-500/30'
+                            : isUnlocked
+                              ? 'bg-[var(--nl-accent)] hover:bg-[var(--nl-accent-hover)] text-white'
+                              : 'bg-white/5 border border-white/10 text-slate-500 cursor-not-allowed'
+                        }`}
+                      >
+                        {isEquipped
+                          ? 'ถอด Perk ออก'
+                          : isUnlocked
+                            ? 'ติดตั้ง Perk'
+                            : 'ปลดล็อกความสำเร็จในสายนี้ก่อน'}
+                      </button>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          </div>
         </div>
       )}
     </section>

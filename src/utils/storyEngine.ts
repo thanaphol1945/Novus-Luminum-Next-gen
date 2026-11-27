@@ -62,6 +62,10 @@ import {
   getTimeOfDayLabelThai,
 } from './worldClock/worldClock';
 import { enrichCastMember, initializeNpcToNpcRelationships } from './npcSimulation/npcEngine';
+import { buildInitialStronghold } from './crafting/craftingAndBaseEngine';
+import { buildInitialInvestigationState } from './investigation/investigationEngine';
+import { buildDefaultPartyLineup, buildInitialTacticalState } from './tactical/combatEngine';
+import { normalizeNodeExplorationState } from './map/travelEncounterEngine';
 
 export function getRelationshipTier(affinity: number, recentEmotion?: EmotionKey): string {
   const clamped = Math.max(0, Math.min(100, affinity));
@@ -190,6 +194,7 @@ export function syncMapWithTurnLocation({
       ...existing,
       sceneKey: resolvedScene,
       visitCount: (existing.visitCount || 1) + 1,
+      explorationState: existing.explorationState === 'mastered' ? 'mastered' : 'charted',
       description: mapNodeHint?.description || existing.description,
     };
     const nextNodes = map.nodes.map((n, i) => (i === existingIdx ? updatedNode : n));
@@ -290,6 +295,7 @@ export function syncMapWithTurnLocation({
     discoveredAtTurn: turn,
     visitCount: 1,
     isCleared: false,
+    explorationState: 'charted',
     subLocations: [
       {
         id: defaultSubId,
@@ -535,6 +541,41 @@ export function createSnapshot(session: SessionState, messageIndex: number): Tur
       ...log,
       cascades: [...(log.cascades || [])],
     })),
+    gearInventory: (session.gearInventory || []).map((g) => ({ ...g, statBonuses: { ...g.statBonuses } })),
+    equippedGear: session.equippedGear
+      ? Object.fromEntries(
+          Object.entries(session.equippedGear).map(([k, v]) => [
+            k,
+            v ? { ...v, statBonuses: { ...v.statBonuses } } : undefined,
+          ]),
+        )
+      : {},
+    partyLineup: (session.partyLineup || []).map((p) => ({ ...p })),
+    tacticalState: session.tacticalState
+      ? {
+          ...session.tacticalState,
+          selectedSkillIds: [...(session.tacticalState.selectedSkillIds || [])],
+          enemy: session.tacticalState.enemy ? { ...session.tacticalState.enemy } : null,
+        }
+      : undefined,
+    stronghold: session.stronghold
+      ? {
+          ...session.stronghold,
+          facilities: session.stronghold.facilities.map((f) => ({ ...f })),
+        }
+      : undefined,
+    investigationCases: (session.investigationCases || []).map((c) => ({ ...c, suspects: [...c.suspects] })),
+    investigationClues: (session.investigationClues || []).map((cl) => ({ ...cl })),
+    activeTravelEncounter: session.activeTravelEncounter
+      ? { ...session.activeTravelEncounter, choices: session.activeTravelEncounter.choices.map((ch) => ({ ...ch })) }
+      : null,
+    npcDramaQueue: (session.npcDramaQueue || []).map((d) => ({
+      ...d,
+      involvedCastIds: [...d.involvedCastIds],
+      involvedNames: [...d.involvedNames],
+      choices: d.choices.map((ch) => ({ ...ch })),
+    })),
+    equippedPerkIds: [...(session.equippedPerkIds || [])],
     suggestedActions: Array.isArray(session.suggestedActions)
       ? session.suggestedActions.map((s) => ({ ...s }))
       : [],
@@ -773,7 +814,20 @@ export function createInitialSession(world: WorldConfig): SessionState {
       ? normalizeSuggestedActions(normalizedWorld.initialSuggestions, initialRpg.skills)
       : fallbackSuggestions;
 
-  return {
+  const normalizedNodes: MapNode[] = nodes.map((n, idx) => ({
+    ...n,
+    explorationState: normalizeNodeExplorationState(n, n.id === 'node-start' || idx === 0),
+    hasStrongholdOutpost: n.id === 'node-start',
+  }));
+  const initialStronghold = buildInitialStronghold(normalizedNodes, normalizedWorld);
+  const initialInvestigation = buildInitialInvestigationState(
+    normalizedWorld,
+    initialCast,
+    politics.factions,
+  );
+  const initialParty = buildDefaultPartyLineup(normalizedWorld.protagonist.name, initialCast);
+
+  const baseSession: SessionState = {
     sessionId: `session-${Date.now()}-${Math.floor(Math.random() * 10000)}`,
     createdAt: nowIso,
     lastPlayedAt: nowIso,
@@ -841,13 +895,22 @@ export function createInitialSession(world: WorldConfig): SessionState {
       currentNodeId: 'node-start',
       currentSubLocationId,
       realms,
-      nodes,
+      nodes: normalizedNodes,
     },
     economy,
     politics,
     worldClock: initialClock,
     familyTree: buildInitialFamilyTree(normalizedWorld, initialCast, 1),
     eventBusLogs: [],
+    gearInventory: [],
+    equippedGear: {},
+    partyLineup: initialParty,
+    stronghold: initialStronghold,
+    investigationCases: initialInvestigation.cases,
+    investigationClues: initialInvestigation.clues,
+    activeTravelEncounter: null,
+    npcDramaQueue: [],
+    equippedPerkIds: [],
     worldEventLedger: [
       {
         id: `wevt-init-${Date.now()}`,
@@ -897,6 +960,11 @@ export function createInitialSession(world: WorldConfig): SessionState {
         ]
       : [],
     suggestedActions: initialSuggestions,
+  };
+
+  return {
+    ...baseSession,
+    tacticalState: buildInitialTacticalState(baseSession),
   };
 }
 

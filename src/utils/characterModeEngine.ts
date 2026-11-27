@@ -2,6 +2,7 @@ import type {
   CastMember,
   CharacterChatMessage,
   EmotionKey,
+  NpcKnowledgeField,
   SessionState,
 } from '../types';
 import { formatWorldClockThai, createInitialWorldClock } from './worldClock/worldClock';
@@ -223,6 +224,274 @@ export function applyCharacterModeInteraction(
     characterChats: {
       ...(session.characterChats || {}),
       [characterId]: [...prevThread, playerMsg, npcMsg].slice(-40),
+    },
+  };
+}
+
+export type PrivateChatSpecialAction = 'gift_item' | 'probe_secret' | 'coordinate_favor';
+
+export function performPrivateChatAction(
+  session: SessionState,
+  characterId: string,
+  action: PrivateChatSpecialAction,
+  itemName?: string,
+): {
+  ok: boolean;
+  message: string;
+  session: SessionState;
+  discoveredClueTitle?: string;
+} {
+  const member = session.cast.find((c) => c.id === characterId);
+  if (!member) {
+    return { ok: false, message: 'ไม่พบตัวละครนี้', session };
+  }
+
+  const clock = session.worldClock || createInitialWorldClock(session.world);
+  const worldTime = formatWorldClockThai(clock);
+  const timestamp = new Date().toISOString();
+  const prevThread = session.characterChats?.[characterId] || [];
+
+  if (action === 'gift_item') {
+    const giftPool = session.items.filter(Boolean);
+    const chosenItem = itemName && giftPool.includes(itemName) ? itemName : giftPool[0];
+    if (!chosenItem) {
+      return {
+        ok: false,
+        message: 'ไม่มีไอเทมหรือของขวัญในกระเป๋า — ลองคราฟต์ของขวัญในแท็บตัวละครก่อน',
+        session,
+      };
+    }
+
+    const isLuxuryGift = /อัญมณี|ของขวัญ|แหวน|ดอกไม้|โอสถ|artifact|gift/i.test(chosenItem);
+    const trustGain = isLuxuryGift ? 7 : 4;
+    const romanticGain = isLuxuryGift ? 8 : 3;
+
+    const nextItems = [...session.items];
+    const rmIdx = nextItems.indexOf(chosenItem);
+    if (rmIdx >= 0) nextItems.splice(rmIdx, 1);
+
+    const playerMsg: CharacterChatMessage = {
+      id: `cchat-gift-p-${Date.now()}`,
+      characterId,
+      sender: 'player',
+      text: `*หยิบ "${chosenItem}" มอบให้ ${member.name} ด้วยรอยยิ้ม* "นี่สำหรับคุณ หวังว่าจะชอบนะ"`,
+      emotion: 'warm',
+      worldTime,
+      timestamp,
+    };
+    const npcMsg: CharacterChatMessage = {
+      id: `cchat-gift-n-${Date.now() + 1}`,
+      characterId,
+      sender: 'npc',
+      text: `*${member.name} รับ "${chosenItem}" ไปถือไว้อย่างทะนุถนอม ดวงตาเปล่งประกาย* "ขอบคุณมากนะ... ฉันจะเก็บรักษาไว้อย่างดีเลย"`,
+      emotion: isLuxuryGift ? 'blush' : 'warm',
+      worldTime,
+      timestamp,
+      memoryCreated: `ได้รับของขวัญ "${chosenItem}" จากผู้เล่น`,
+    };
+
+    const nextCast = session.cast.map((c) => {
+      if (c.id !== characterId) return c;
+      const updated = applyRelationshipDimensionDeltas(c, {
+        trust: trustGain,
+        friendship: trustGain,
+        romanticInterest: romanticGain,
+        suspicion: -3,
+      });
+      return recordCharacterMemory(
+        {
+          ...updated,
+          currentEmotion: isLuxuryGift ? 'blush' : 'warm',
+          jealousy: Math.max(0, (updated.jealousy ?? 0) - 10),
+        },
+        {
+          summary: `ได้รับของขวัญ "${chosenItem}" จาก ${session.world.protagonist.name}`,
+          involvedCharacters: [session.world.protagonist.name, c.name],
+          location: session.location.split('—')[0].trim(),
+          worldTime,
+          turn: session.turn,
+          importance: 7,
+          emotionalImpact: 5,
+          category: 'emotional',
+          permanent: isLuxuryGift,
+          witnessed: true,
+          factStatus: 'established_fact',
+        },
+      );
+    });
+
+    return {
+      ok: true,
+      message: `มอบ "${chosenItem}" ให้ ${member.name} แล้ว (+${trustGain} Trust · +${romanticGain} Romance)`,
+      session: {
+        ...session,
+        items: nextItems,
+        cast: nextCast,
+        memories: [...session.memories, `มอบ "${chosenItem}" ให้ ${member.name}`],
+        characterChats: {
+          ...(session.characterChats || {}),
+          [characterId]: [...prevThread, playerMsg, npcMsg].slice(-40),
+        },
+      },
+    };
+  }
+
+  if (action === 'probe_secret') {
+    const trustScore = member.relationshipDimensions?.trust ?? member.affinity;
+    const isOpenEnough = trustScore >= 40 || session.rpg.stats.cha >= 13;
+    const clueTitle = isOpenEnough
+      ? `เบาะแสจากคำบอกเล่าของ ${member.name}`
+      : `ท่าทีมีพิรุธของ ${member.name}`;
+    const clueDetail = isOpenEnough
+      ? member.secret
+        ? `${member.name} ยอมเปิดเผยข้อมูลลับ: "${member.secret}"`
+        : `${member.name} เผยเส้นทางติดต่อลับที่เชื่อมโยงกับคดีในเมือง`
+      : `${member.name} เลี่ยงที่จะตอบเรื่องสำคัญ แต่เผลอหลุดชื่อกลุ่มอำนาจที่เกี่ยวข้อง`;
+
+    const playerMsg: CharacterChatMessage = {
+      id: `cchat-probe-p-${Date.now()}`,
+      characterId,
+      sender: 'player',
+      text: `*ลดเสียงลงพลางสังเกตสีหน้าของ ${member.name}* "ช่วยเล่าเรื่องเบื้องหลังที่คุณรู้ให้ฟังหน่อยได้ไหม?"`,
+      emotion: 'mystery',
+      worldTime,
+      timestamp,
+    };
+    const npcMsg: CharacterChatMessage = {
+      id: `cchat-probe-n-${Date.now() + 1}`,
+      characterId,
+      sender: 'npc',
+      text: isOpenEnough
+        ? `*${member.name} ถอนหายใจเบาๆ ก่อนกระซิบ* "${clueDetail}"`
+        : `*${member.name} ชะงักไปชั่วครู่* "เรื่องนั้น... พูดตรงนี้คงไม่เหมาะ แต่ระวังคนในเงามืดไว้ให้ดี"`,
+      emotion: 'mystery',
+      worldTime,
+      timestamp,
+      memoryCreated: clueTitle,
+    };
+
+    const nextCast = session.cast.map((c) => {
+      if (c.id !== characterId) return c;
+      const kp = c.knowledgeProfile;
+      const known = new Set<NpcKnowledgeField>(kp?.knownFields || ['name', 'appearance', 'role']);
+      if (isOpenEnough) known.add('secret');
+      known.add('traits');
+      return {
+        ...applyRelationshipDimensionDeltas(c, {
+          trust: isOpenEnough ? 2 : -1,
+          suspicion: isOpenEnough ? -1 : 3,
+        }),
+        knowledgeProfile: kp
+          ? {
+              ...kp,
+              knownFields: Array.from(known),
+              revealedSecret: isOpenEnough ? c.secret || clueDetail : kp.revealedSecret,
+              knowledgePercent: Math.min(100, (kp.knowledgePercent || 30) + 18),
+            }
+          : kp,
+      };
+    });
+
+    const baseWithChat: SessionState = {
+      ...session,
+      cast: nextCast,
+      characterChats: {
+        ...(session.characterChats || {}),
+        [characterId]: [...prevThread, playerMsg, npcMsg].slice(-40),
+      },
+    };
+
+    const openCase = (session.investigationCases || []).find((c) => c.status === 'open');
+    const existingClues = Array.isArray(session.investigationClues) ? session.investigationClues : [];
+    const newClueId = `clue-chat-${Date.now()}`;
+    const updatedClues = existingClues.some((cl) => cl.title === clueTitle)
+      ? existingClues
+      : [
+          {
+            id: newClueId,
+            caseId: openCase?.id || 'case-shadow-ledger',
+            title: clueTitle,
+            detail: clueDetail,
+            sourceSystem: 'private_chat' as const,
+            sourceLabel: `สืบความลับจาก ${member.name}`,
+            reliability: (isOpenEnough ? 'verified' : 'rumor') as 'verified' | 'rumor',
+            discoveredAtTurn: session.turn,
+            relatedNpcName: member.name,
+            relatedFactionId: member.affiliationFactionId,
+          },
+          ...existingClues,
+        ];
+
+    return {
+      ok: true,
+      discoveredClueTitle: clueTitle,
+      message: `สืบค้นเบาะแสจาก ${member.name} สำเร็จ! ส่ง "${clueTitle}" เข้าสู่บอร์ดสืบสวนแล้ว`,
+      session: {
+        ...baseWithChat,
+        investigationClues: updatedClues,
+      },
+    };
+  }
+
+  // coordinate_favor: leverage trust for faction standing + reveal a fogged node on Map
+  const factionId = member.affiliationFactionId;
+  const nextPolitics = session.politics
+    ? {
+        ...session.politics,
+        factions: session.politics.factions.map((f, idx) =>
+          (factionId && f.id === factionId) || (!factionId && idx === 0)
+            ? { ...f, playerStanding: Math.min(100, f.playerStanding + 5) }
+            : f,
+        ),
+      }
+    : session.politics;
+
+  let revealedNodeName = '';
+  const nextNodes = session.map.nodes.map((n) => {
+    if (!revealedNodeName && (!n.explorationState || n.explorationState === 'fogged')) {
+      revealedNodeName = n.name;
+      return { ...n, explorationState: 'rumored' as const };
+    }
+    return n;
+  });
+
+  const playerMsg: CharacterChatMessage = {
+    id: `cchat-favor-p-${Date.now()}`,
+    characterId,
+    sender: 'player',
+    text: `"ช่วงนี้พอจะช่วยประสานเครือข่ายหรือชี้พิกัดสำคัญให้ฉันหน่อยได้ไหม?"`,
+    emotion: 'smirk',
+    worldTime,
+    timestamp,
+  };
+  const npcMsg: CharacterChatMessage = {
+    id: `cchat-favor-n-${Date.now() + 1}`,
+    characterId,
+    sender: 'npc',
+    text: `*${member.name} พยักหน้ารับอย่างรู้ใจ* "ไม่มีปัญหา ฉันช่วยส่งข่าวหนุนชื่อเสียงให้แล้ว${
+      revealedNodeName ? ` และมีพิกัดข่าวลือแถว "${revealedNodeName}" ด้วย` : ''
+    }"`,
+    emotion: 'warm',
+    worldTime,
+    timestamp,
+  };
+
+  return {
+    ok: true,
+    message: `${member.name} ช่วยหนุนชื่อเสียงการเมือง (+5 Standing)${
+      revealedNodeName ? ` และเปิดข่าวลือพื้นที่ "${revealedNodeName}" บนแผนที่` : ''
+    }`,
+    session: {
+      ...session,
+      politics: nextPolitics,
+      map: {
+        ...session.map,
+        nodes: nextNodes,
+      },
+      characterChats: {
+        ...(session.characterChats || {}),
+        [characterId]: [...prevThread, playerMsg, npcMsg].slice(-40),
+      },
     },
   };
 }

@@ -49,3 +49,24 @@ test('propagatePoliticalIncident (assassination) cascades to leader succession, 
   assert.ok((res.nextSession.consequenceFlags || []).some((f) => f.key.startsWith('leader_assassinated_')));
   assert.ok((res.nextSession.worldEventLedger || []).some((e) => e.title.includes(oldLeader)));
 });
+
+test('runWorldTick applies Stronghold facility passives (Guildhall gold, Infirmary heal, Intel Bureau clue)', () => {
+  const base = createInitialSession(PRESET_WORLDS[0]);
+  const equippedBase = {
+    ...base,
+    rpg: { ...base.rpg, hp: Math.max(10, base.rpg.maxHp - 20), gold: 50 },
+    stronghold: {
+      ...base.stronghold!,
+      facilities: base.stronghold!.facilities.map((f) =>
+        f.id === 'guildhall' || f.id === 'infirmary' || f.id === 'intel_bureau'
+          ? { ...f, level: 2 }
+          : f,
+      ),
+    },
+  };
+
+  const { nextSession } = runWorldTick(equippedBase, 240, { reason: 'manual_advance' });
+  assert.ok(nextSession.rpg.gold > 50);
+  assert.ok(nextSession.rpg.hp > equippedBase.rpg.hp);
+  assert.ok((nextSession.investigationClues || []).length > (base.investigationClues || []).length);
+});

@@ -9,6 +9,7 @@ import {
   FREE_MODEL_MAP,
   FREE_PROVIDER_ORDER,
   FREE_PROVIDER_SPECS,
+  getDynamicFreeModelSpec,
   getFreeModelSpec,
   resolveFreeAiMode,
   resolveFreeModel,
@@ -25,6 +26,7 @@ export {
   FREE_MODEL_MAP,
   FREE_PROVIDER_ORDER,
   FREE_PROVIDER_SPECS,
+  getDynamicFreeModelSpec,
   getFreeModelSpec,
   resolveFreeAiMode,
   resolveFreeModel,
@@ -36,7 +38,10 @@ interface CooldownEntry {
   reason: string;
 }
 
-const blockedProviderKeyFingerprints = new Map<AiProviderId, { hash: string; until: number }>();
+const blockedProviderKeyFingerprints = new Map<
+  AiProviderId,
+  { hash: string; until: number; reason: string }
+>();
 const providerCooldowns = new Map<AiProviderId, CooldownEntry>();
 const modelCooldowns = new Map<string, CooldownEntry>();
 
@@ -44,20 +49,35 @@ export function getKeyFingerprint(apiKey: string): string {
   return crypto.createHash('sha256').update(apiKey).digest('hex').slice(0, 16);
 }
 
-export function isProviderKeyBlocked(
+export function getProviderKeyBlockInfo(
   provider: AiProviderId,
   apiKey: string,
   now = Date.now(),
-): boolean {
-  if (!apiKey) return false;
+): { blocked: boolean; remainingMs: number; reason: string } {
+  if (!apiKey) return { blocked: false, remainingMs: 0, reason: '' };
   const entry = blockedProviderKeyFingerprints.get(provider);
   if (!entry || now > entry.until) {
     if (entry && now > entry.until) {
       blockedProviderKeyFingerprints.delete(provider);
     }
-    return false;
+    return { blocked: false, remainingMs: 0, reason: '' };
   }
-  return entry.hash === getKeyFingerprint(apiKey);
+  if (entry.hash !== getKeyFingerprint(apiKey)) {
+    return { blocked: false, remainingMs: 0, reason: '' };
+  }
+  return {
+    blocked: true,
+    remainingMs: Math.max(0, entry.until - now),
+    reason: entry.reason || 'KEY_BLOCKED',
+  };
+}
+
+export function isProviderKeyBlocked(
+  provider: AiProviderId,
+  apiKey: string,
+  now = Date.now(),
+): boolean {
+  return getProviderKeyBlockInfo(provider, apiKey, now).blocked;
 }
 
 export function markProviderKeyBlocked(
@@ -65,11 +85,13 @@ export function markProviderKeyBlocked(
   apiKey: string,
   durationMs = 2 * 60 * 1000,
   now = Date.now(),
+  reason = 'KEY_BLOCKED',
 ) {
   if (!apiKey) return;
   blockedProviderKeyFingerprints.set(provider, {
     hash: getKeyFingerprint(apiKey),
     until: now + Math.max(1000, durationMs),
+    reason,
   });
 }
 
@@ -132,6 +154,11 @@ export function isModelCooldownActive(modelId: string, now = Date.now()): boolea
     return false;
   }
   return true;
+}
+
+export function getModelCooldownReason(modelId: string, now = Date.now()): string {
+  if (!isModelCooldownActive(modelId, now)) return '';
+  return modelCooldowns.get(modelId)?.reason || '';
 }
 
 export function markModelCooldown(
@@ -217,6 +244,7 @@ export function getProviderStatuses(
     remainingMs: number;
     reason: string;
     keyBlocked: boolean;
+    blockedReason: string;
   }
 > {
   const out = {} as Record<
@@ -227,20 +255,105 @@ export function getProviderStatuses(
       remainingMs: number;
       reason: string;
       keyBlocked: boolean;
+      blockedReason: string;
     }
   >;
   for (const provider of FREE_PROVIDER_ORDER) {
     const key = getProviderApiKey(provider, env);
     const cd = getProviderCooldownInfo(provider, now);
+    const blockInfo =
+      key.length > 0
+        ? getProviderKeyBlockInfo(provider, key, now)
+        : { blocked: false, remainingMs: 0, reason: '' };
     out[provider] = {
       configured: key.length > 0,
       cooldownActive: cd.active,
-      remainingMs: cd.remainingMs,
+      remainingMs: cd.active ? cd.remainingMs : blockInfo.remainingMs,
       reason: cd.reason,
-      keyBlocked: key.length > 0 ? isProviderKeyBlocked(provider, key, now) : false,
+      keyBlocked: blockInfo.blocked,
+      blockedReason: blockInfo.reason,
     };
   }
   return out;
+}
+
+export function resolveEmptyAttemptsErrorCode(params: {
+  mode: FreeAiMode;
+  env?: Record<string, string | undefined>;
+  now?: number;
+}): string {
+  const { mode, env = process.env, now = Date.now() } = params;
+  const configured = getConfiguredProviders(env);
+  const scopedProviders =
+    mode === 'gemini' ? configured.filter((p) => p === 'gemini') : configured;
+  if (scopedProviders.length === 0) {
+    return mode === 'gemini' ? 'MISSING_GEMINI_API_KEY' : 'NO_CONFIGURED_AI_PROVIDERS';
+  }
+
+  const statuses = getProviderStatuses(env, now);
+  const allKeyBlocked = scopedProviders.every((p) => statuses[p]?.keyBlocked);
+  if (allKeyBlocked) {
+    if (scopedProviders.some((p) => statuses[p]?.blockedReason === 'FREE_TIER_UNAVAILABLE')) {
+      return 'GEMINI_FREE_TIER_UNAVAILABLE';
+    }
+    return 'PROVIDER_KEY_PERMISSION_DENIED';
+  }
+
+  let hasRateLimited = false;
+  let hasModelUnavailable = false;
+  for (const p of scopedProviders) {
+    if (statuses[p]?.keyBlocked) continue;
+    if (statuses[p]?.cooldownActive) {
+      hasRateLimited = true;
+      continue;
+    }
+    const providerModels = FREE_MODEL_CATALOG.filter((m) => m.provider === p);
+    for (const m of providerModels) {
+      const reason = getModelCooldownReason(m.id, now);
+      if (!reason) continue;
+      if (/_UNAVAILABLE/i.test(reason)) {
+        hasModelUnavailable = true;
+      } else {
+        hasRateLimited = true;
+      }
+    }
+  }
+
+  if (hasRateLimited) {
+    return mode === 'gemini' ? 'GEMINI_QUOTA_COOLDOWN_ACTIVE' : 'ALL_PROVIDERS_COOLDOWN';
+  }
+  if (hasModelUnavailable) {
+    return 'NO_ACCESSIBLE_MODELS';
+  }
+  return mode === 'gemini' ? 'GEMINI_QUOTA_COOLDOWN_ACTIVE' : 'ALL_PROVIDERS_COOLDOWN';
+}
+
+const NON_CHAT_MODEL_RE =
+  /whisper|tts|audio|transcribe|embed|rerank|guard|moderation|ocr|voxtral|realtime|dall-e|flux|diffusion|sora|veo/i;
+
+export function filterDiscoveredChatModels(provider: AiProviderId, rawIds: string[]): string[] {
+  const unique = Array.from(
+    new Set(rawIds.map((id) => String(id || '').trim()).filter(Boolean)),
+  ).filter((id) => !NON_CHAT_MODEL_RE.test(id));
+
+  const scoped =
+    provider === 'openrouter'
+      ? unique.filter((id) => id === 'openrouter/free' || id.endsWith(':free'))
+      : unique;
+
+  const scoreModel = (id: string): number => {
+    if (id === 'openrouter/free') return 0;
+    if (/gpt-oss-120b/i.test(id)) return 1;
+    if (/gpt-oss-20b/i.test(id)) return 2;
+    if (/llama-4/i.test(id)) return 3;
+    if (/deepseek-chat|deepseek-v3/i.test(id)) return 4;
+    if (/qwen3|qwen-3|mistral-small/i.test(id)) return 5;
+    if (/llama-3\.3|llama/i.test(id)) return 6;
+    if (/preview|compound/i.test(id)) return 9;
+    return 7;
+  };
+
+  return scoped.sort((a, b) => scoreModel(a) - scoreModel(b));
 }
 
 export interface FreeModelAttempt {

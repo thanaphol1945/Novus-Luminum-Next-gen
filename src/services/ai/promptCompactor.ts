@@ -106,6 +106,26 @@ export function compactSessionWithRelevance(session: SessionState, userInput = '
     worldClock: session.worldClock || null,
     worldEventLedger: recentEvents,
     consequenceFlags: activeFlags,
+    equippedGear: Object.entries(session.equippedGear || {}).map(([slot, g]) =>
+      g ? { slot, name: g.name, rarity: g.rarity } : null,
+    ).filter(Boolean),
+    partyLineup: (session.partyLineup || []).map((p) => ({ name: p.name, role: p.role })),
+    stronghold: session.stronghold
+      ? {
+          name: session.stronghold.name,
+          outpostNodeName: session.stronghold.outpostNodeName,
+          totalLevel: session.stronghold.totalLevel,
+        }
+      : null,
+    openCases: (session.investigationCases || [])
+      .filter((c) => c.status === 'open')
+      .slice(0, 3)
+      .map((c) => ({
+        title: c.title,
+        cluesHeld: (session.investigationClues || []).filter((cl) => cl.caseId === c.id).length,
+        requiredClues: c.requiredClues,
+      })),
+    equippedPerkIds: (session.equippedPerkIds || []).slice(0, 3),
     items: session.items,
     races: (session.races || []).map((r) => ({
       name: r.name,
@@ -223,6 +243,8 @@ export function compactSessionWithRelevance(session: SessionState, userInput = '
         sceneKey: n.sceneKey,
         dangerLevel: n.dangerLevel,
         isCleared: n.isCleared,
+        explorationState: n.explorationState || 'charted',
+        hasStrongholdOutpost: Boolean(n.hasStrongholdOutpost),
         subLocationNames: (n.subLocations || []).map((s) => s.name),
       })),
     },

@@ -25,6 +25,10 @@ import {
 } from 'lucide-react';
 import { SCENE_BACKDROPS } from '../data/presets';
 import { checkTravelAccess } from '../utils/simulationEngine';
+import {
+  computeRouteHazardRating,
+  normalizeNodeExplorationState,
+} from '../utils/map/travelEncounterEngine';
 import type {
   CitySubLocation,
   MapIconKey,
@@ -57,6 +61,7 @@ interface WorldMapAtlasProps {
   onUpdateNode: (nodeId: string, patch: Partial<MapNode>) => void;
   onToggleRouteLink: (nodeAId: string, nodeBId: string) => void;
   onDeleteNode: (nodeId: string) => void;
+  onClaimOutpost?: (nodeId: string) => void;
 }
 
 const NODE_TYPE_META: Record<
@@ -113,6 +118,7 @@ export const WorldMapAtlas: React.FC<WorldMapAtlasProps> = ({
   onUpdateNode,
   onToggleRouteLink,
   onDeleteNode,
+  onClaimOutpost,
 }) => {
   const realms = Array.isArray(session.map?.realms) ? session.map.realms : [];
   const nodes = Array.isArray(session.map?.nodes) ? session.map.nodes : [];
@@ -429,12 +435,14 @@ export const WorldMapAtlas: React.FC<WorldMapAtlasProps> = ({
                 const isCurrent = node.id === currentNode?.id;
                 const isSelected = node.id === selectedNode?.id;
                 const isDimmed = !filteredNodes.some((fn) => fn.id === node.id);
+                const expState = normalizeNodeExplorationState(node, isCurrent);
+                const isFogged = expState === 'fogged';
                 const meta = NODE_TYPE_META[node.type] || NODE_TYPE_META.mystery;
                 return (
                   <g
                     key={node.id}
                     className="cursor-pointer"
-                    opacity={isDimmed ? 0.25 : 1}
+                    opacity={isDimmed ? 0.25 : isFogged ? 0.65 : 1}
                     onClick={() => handleNodeClick(node)}
                   >
                     {isCurrent && (
@@ -464,8 +472,9 @@ export const WorldMapAtlas: React.FC<WorldMapAtlasProps> = ({
                       cx={node.x}
                       cy={node.y}
                       r={isCurrent ? 9.5 : 8}
-                      fill={isCurrent ? 'var(--nl-accent)' : meta.colorHex}
-                      stroke={isCurrent ? '#ffffff' : meta.borderHex}
+                      fill={isCurrent ? 'var(--nl-accent)' : isFogged ? '#141824' : meta.colorHex}
+                      stroke={isCurrent ? '#ffffff' : isFogged ? '#64748b' : meta.borderHex}
+                      strokeDasharray={isFogged ? '2.5 2' : undefined}
                       strokeWidth={isCurrent ? 2 : 1.6}
                     />
                     {node.subLocations && node.subLocations.length > 0 && (
@@ -475,7 +484,7 @@ export const WorldMapAtlas: React.FC<WorldMapAtlasProps> = ({
                         textAnchor="middle"
                         className="text-[7px] font-mono fill-white font-bold pointer-events-none"
                       >
-                        {node.subLocations.length}
+                        {isFogged ? '?' : node.subLocations.length}
                       </text>
                     )}
                     {node.isCleared && (
@@ -484,6 +493,16 @@ export const WorldMapAtlas: React.FC<WorldMapAtlasProps> = ({
                         cy={node.y - 7}
                         r={3}
                         fill="#10b981"
+                        stroke="#06080e"
+                        strokeWidth="1"
+                      />
+                    )}
+                    {node.hasStrongholdOutpost && (
+                      <circle
+                        cx={node.x - 7}
+                        cy={node.y - 7}
+                        r={3}
+                        fill="#f59e0b"
                         stroke="#06080e"
                         strokeWidth="1"
                       />
@@ -516,7 +535,9 @@ export const WorldMapAtlas: React.FC<WorldMapAtlasProps> = ({
                 </span>
               ))}
             </div>
-            <span className="text-slate-500">ตัวเลขในวงกลม = จำนวนจุดย่อยในเมือง</span>
+            <span className="text-slate-500">
+              ตัวเลข = จุดย่อย · เส้นประ = หมอก (Fog) · จุดทอง = ฐานที่มั่น
+            </span>
           </div>
         </div>
 
@@ -553,31 +574,70 @@ export const WorldMapAtlas: React.FC<WorldMapAtlasProps> = ({
                 </div>
 
                 {/* Node Quick Stats */}
-                <div className="grid grid-cols-3 gap-2 text-center">
-                  <div className="rounded-lg bg-[var(--nl-surface)] border border-white/8 py-2 px-1.5">
-                    <div className="text-[10px] text-slate-500">ระดับอันตราย</div>
-                    <div className="text-xs font-mono tabular-nums font-semibold text-rose-300 mt-0.5 flex items-center justify-center gap-1">
-                      <ShieldAlert className="w-3 h-3" />
-                      <span>Lv.{selectedNode.dangerLevel || 1}/5</span>
+                {(() => {
+                  const expState = normalizeNodeExplorationState(
+                    selectedNode,
+                    selectedNode.id === currentNode?.id,
+                  );
+                  const hazard = computeRouteHazardRating(
+                    selectedNode,
+                    session.worldClock,
+                    session.politics,
+                  );
+                  const expLabel =
+                    expState === 'mastered'
+                      ? 'ชำนาญแล้ว'
+                      : expState === 'charted'
+                        ? 'สำรวจแล้ว'
+                        : expState === 'rumored'
+                          ? 'ข่าวลือ'
+                          : 'หมอกทึบ (Fog)';
+                  return (
+                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-center">
+                      <div className="rounded-lg bg-[var(--nl-surface)] border border-white/8 py-2 px-1.5">
+                        <div className="text-[10px] text-slate-500">ความเสี่ยงเส้นทาง</div>
+                        <div className="text-xs font-mono tabular-nums font-semibold text-rose-300 mt-0.5 flex items-center justify-center gap-1">
+                          <ShieldAlert className="w-3 h-3" />
+                          <span>Hazard {hazard.rating}/10</span>
+                        </div>
+                      </div>
+                      <div className="rounded-lg bg-[var(--nl-surface)] border border-white/8 py-2 px-1.5">
+                        <div className="text-[10px] text-slate-500">หมอกสำรวจ</div>
+                        <div className="text-xs font-semibold text-sky-300 mt-0.5">{expLabel}</div>
+                      </div>
+                      <div className="rounded-lg bg-[var(--nl-surface)] border border-white/8 py-2 px-1.5">
+                        <div className="text-[10px] text-slate-500">ตัวคูณราคาตลาด</div>
+                        <div className="text-xs font-mono tabular-nums font-semibold text-amber-300 mt-0.5">
+                          ×{(selectedNode.marketModifier || 1).toFixed(2)}
+                        </div>
+                      </div>
+                      <div className="rounded-lg bg-[var(--nl-surface)] border border-white/8 py-2 px-1.5">
+                        <div className="text-[10px] text-slate-500">เข้าเยือน</div>
+                        <div className="text-xs font-mono tabular-nums font-semibold text-white mt-0.5">
+                          {selectedNode.visitCount || 0} ครั้ง
+                        </div>
+                      </div>
                     </div>
-                  </div>
-                  <div className="rounded-lg bg-[var(--nl-surface)] border border-white/8 py-2 px-1.5">
-                    <div className="text-[10px] text-slate-500">ตัวคูณราคาตลาด</div>
-                    <div className="text-xs font-mono tabular-nums font-semibold text-amber-300 mt-0.5">
-                      ×{(selectedNode.marketModifier || 1).toFixed(2)}
-                    </div>
-                  </div>
-                  <div className="rounded-lg bg-[var(--nl-surface)] border border-white/8 py-2 px-1.5">
-                    <div className="text-[10px] text-slate-500">เข้าเยือน</div>
-                    <div className="text-xs font-mono tabular-nums font-semibold text-white mt-0.5">
-                      {selectedNode.visitCount || 0} ครั้ง
-                    </div>
-                  </div>
-                </div>
+                  );
+                })()}
 
-                <p className="text-xs text-slate-300 leading-relaxed">
-                  {selectedNode.description || 'ยังไม่มีบันทึกภูมิประเทศโดยละเอียด'}
-                </p>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <p className="text-xs text-slate-300 leading-relaxed flex-1">
+                    {selectedNode.description || 'ยังไม่มีบันทึกภูมิประเทศโดยละเอียด'}
+                  </p>
+                  {onClaimOutpost && (
+                    <button
+                      type="button"
+                      disabled={session.stronghold?.outpostNodeId === selectedNode.id}
+                      onClick={() => onClaimOutpost(selectedNode.id)}
+                      className="rounded-lg border border-amber-400/35 bg-amber-500/15 hover:bg-amber-500/25 px-2.5 py-1.5 text-[11px] font-medium text-amber-200 whitespace-nowrap shrink-0 disabled:opacity-50"
+                    >
+                      {session.stronghold?.outpostNodeId === selectedNode.id
+                        ? 'ฐานที่มั่นหลักอยู่ที่นี่'
+                        : 'ตั้งฐานที่มั่นที่นี่'}
+                    </button>
+                  )}
+                </div>
 
                 {/* City Drill-Down: Sub-locations inside the city/region */}
                 <div className="rounded-xl bg-[var(--nl-surface)] border border-white/10 p-3 space-y-2.5">

@@ -92,4 +92,41 @@ describe('storyEventBus', () => {
     assert.ok(afterTrust > beforeTrust);
     assert.ok((cascaded.eventBusLogs?.length || 0) >= 1);
   });
+
+  it('cascades combat_resolved, base_upgraded, and case_solved across story systems', () => {
+    const base = createInitialSession(PRESET_WORLDS[0]);
+    const initialStanding = base.politics!.factions[0].playerStanding;
+
+    const { session: afterEvents, newLogs } = dispatchStoryBusEvents(base, [
+      {
+        id: 'evt-combat-1',
+        type: 'combat_resolved',
+        sourceSystem: 'combat',
+        turn: base.turn,
+        summary: 'ชนะการประลองยุทธ์',
+        payload: { victory: true, enemyName: 'อัศวินเงา' },
+      },
+      {
+        id: 'evt-base-1',
+        type: 'base_upgraded',
+        sourceSystem: 'base',
+        turn: base.turn,
+        summary: 'อัปเกรดสำนักข่าวกรอง',
+        payload: { facilityName: 'สำนักข่าวกรอง', newLevel: 2 },
+      },
+      {
+        id: 'evt-case-1',
+        type: 'case_solved',
+        sourceSystem: 'investigation',
+        turn: base.turn,
+        summary: 'คลี่คลายคดีลับ',
+        payload: { caseTitle: 'บัญชีเงา', factionId: base.politics!.factions[0].id },
+      },
+    ]);
+
+    assert.equal(newLogs.length, 3);
+    assert.ok(afterEvents.politics!.factions[0].playerStanding > initialStanding);
+    assert.ok((afterEvents.worldEventLedger || []).some((e) => e.title.includes('ชนะศึก')));
+    assert.ok((afterEvents.consequenceFlags || []).some((f) => f.key === 'base_expanded'));
+  });
 });

@@ -41,7 +41,7 @@ export const FREE_PROVIDER_SPECS: Record<AiProviderId, FreeProviderSpec> = {
     shortName: 'Groq',
     envVar: 'GROQ_API_KEY',
     endpoint: 'https://api.groq.com/openai/v1/chat/completions',
-    defaultModel: 'llama-3.3-70b-versatile',
+    defaultModel: 'openai/gpt-oss-120b',
     freeTierNote: 'Groq Developer Free Tier',
   },
   openrouter: {
@@ -50,7 +50,7 @@ export const FREE_PROVIDER_SPECS: Record<AiProviderId, FreeProviderSpec> = {
     shortName: 'OpenRouter',
     envVar: 'OPENROUTER_API_KEY',
     endpoint: 'https://openrouter.ai/api/v1/chat/completions',
-    defaultModel: 'deepseek/deepseek-chat-v3-0324:free',
+    defaultModel: 'openrouter/free',
     freeTierNote: 'OpenRouter Zero-Cost (:free) Models',
   },
   mistral: {
@@ -99,33 +99,51 @@ export const FREE_MODEL_CATALOG: FreeModelSpec[] = [
     shortLabel: 'Gemini 3.1 Flash Lite',
     supportsJsonFormat: true,
   },
-  // Groq Free Tier
+  // Groq Free / Production Open-Weight Tier
   {
-    id: 'llama-3.3-70b-versatile',
+    id: 'openai/gpt-oss-120b',
+    provider: 'groq',
+    company: 'OpenAI Open-Weight (via Groq)',
+    label: 'GPT-OSS 120B (Groq · รุ่นหลัก 120B แรงและเสถียร)',
+    shortLabel: 'GPT-OSS 120B · Groq',
+    supportsJsonFormat: true,
+    isReasoningModel: true,
+  },
+  {
+    id: 'openai/gpt-oss-20b',
+    provider: 'groq',
+    company: 'OpenAI Open-Weight (via Groq)',
+    label: 'GPT-OSS 20B (Groq · ตอบไวมาก 1,000 t/s)',
+    shortLabel: 'GPT-OSS 20B · Groq',
+    supportsJsonFormat: true,
+    isReasoningModel: true,
+  },
+  {
+    id: 'meta-llama/llama-4-scout-17b-16e-instruct',
     provider: 'groq',
     company: 'Meta (via Groq)',
-    label: 'Llama 3.3 70B Versatile (Groq Free · ภาษาไทยลื่นและเร็ว)',
-    shortLabel: 'Llama 3.3 70B · Groq',
+    label: 'Llama 4 Scout 17B (Groq · รุ่นใหม่รวดเร็ว)',
+    shortLabel: 'Llama 4 Scout · Groq',
     supportsJsonFormat: true,
   },
   {
     id: 'qwen/qwen3-32b',
     provider: 'groq',
     company: 'Alibaba Qwen (via Groq)',
-    label: 'Qwen 3 32B (Groq Free · ฉลาดและวิเคราะห์บริบทดี)',
+    label: 'Qwen 3 32B (Groq · ฉลาดและวิเคราะห์บริบทดี)',
     shortLabel: 'Qwen 3 32B · Groq',
     supportsJsonFormat: false,
     isReasoningModel: true,
   },
-  {
-    id: 'llama-3.1-8b-instant',
-    provider: 'groq',
-    company: 'Meta (via Groq)',
-    label: 'Llama 3.1 8B Instant (Groq Free · ไวสุดขีด)',
-    shortLabel: 'Llama 3.1 8B · Groq',
-    supportsJsonFormat: true,
-  },
   // OpenRouter :free Zero-Cost Models
+  {
+    id: 'openrouter/free',
+    provider: 'openrouter',
+    company: 'OpenRouter',
+    label: 'OpenRouter Free Auto-Router (เลือกโมเดลฟรี $0 ให้อัตโนมัติ)',
+    shortLabel: 'OpenRouter :free Auto',
+    supportsJsonFormat: false,
+  },
   {
     id: 'deepseek/deepseek-chat-v3-0324:free',
     provider: 'openrouter',
@@ -203,6 +221,15 @@ export const FREE_MODEL_CATALOG: FreeModelSpec[] = [
     supportsJsonFormat: true,
   },
   {
+    id: 'gpt-oss-120b',
+    provider: 'cerebras',
+    company: 'OpenAI Open-Weight (via Cerebras)',
+    label: 'GPT-OSS 120B (Cerebras · โมเดลใหญ่ความเร็วสูง)',
+    shortLabel: 'GPT-OSS 120B · Cerebras',
+    supportsJsonFormat: true,
+    isReasoningModel: true,
+  },
+  {
     id: 'qwen-3-32b',
     provider: 'cerebras',
     company: 'Alibaba Qwen (via Cerebras)',
@@ -220,14 +247,22 @@ export const FREE_MODEL_MAP = new Map<string, FreeModelSpec>(
 export const ALLOWED_FREE_MODELS = new Set<string>(FREE_MODEL_CATALOG.map((m) => m.id));
 export const ALLOWED_FREE_MODES = new Set<FreeAiMode>(['auto', 'gemini']);
 
+export const DEPRECATED_MODEL_ALIASES: Record<string, string> = {
+  'llama-3.1-8b-instant': 'openai/gpt-oss-20b',
+  'llama-3.3-70b-versatile': 'openai/gpt-oss-120b',
+};
+
 export function resolveFreeAiMode(requested?: unknown): FreeAiMode {
   if (requested === 'gemini') return 'gemini';
   return 'auto';
 }
 
 export function resolveFreeModel(requested?: unknown): string {
-  if (typeof requested === 'string' && ALLOWED_FREE_MODELS.has(requested)) {
-    return requested;
+  if (typeof requested === 'string') {
+    const aliased = DEPRECATED_MODEL_ALIASES[requested] || requested;
+    if (ALLOWED_FREE_MODELS.has(aliased)) {
+      return aliased;
+    }
   }
   return DEFAULT_FREE_MODEL;
 }
@@ -235,4 +270,20 @@ export function resolveFreeModel(requested?: unknown): string {
 export function getFreeModelSpec(modelId?: unknown): FreeModelSpec {
   const resolved = resolveFreeModel(modelId);
   return FREE_MODEL_MAP.get(resolved) || FREE_MODEL_CATALOG[0];
+}
+
+export function getDynamicFreeModelSpec(provider: AiProviderId, modelId: string): FreeModelSpec {
+  const existing = FREE_MODEL_MAP.get(modelId);
+  if (existing) return existing;
+  const providerSpec = FREE_PROVIDER_SPECS[provider];
+  const shortRaw = modelId.split('/').pop()?.replace(/:free$/i, '') || modelId;
+  return {
+    id: modelId,
+    provider,
+    company: providerSpec.name,
+    label: `${modelId} (${providerSpec.shortName} · Live)`,
+    shortLabel: `${shortRaw} · ${providerSpec.shortName}`,
+    supportsJsonFormat: false,
+    isReasoningModel: /r1|reason|think|qwen3|qwq|gpt-oss/i.test(modelId),
+  };
 }

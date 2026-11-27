@@ -385,6 +385,26 @@ function normalizeTurnResult(
     affinityDelta: Math.max(-15, Math.min(15, Math.round(toSafeNum(tr.affinityDelta, 0)))),
     rpgDelta: safeRpgDelta,
     dungeonMindCheck: resolvedDmCheck,
+    newClues: Array.isArray(tr.newClues)
+      ? tr.newClues
+          .filter((c) => c && typeof c === 'object' && typeof c.title === 'string' && c.title.trim())
+          .map((c) => ({
+            title: coerceText(c.title),
+            detail: coerceText(c.detail) || coerceText(c.title),
+            sourceLabel: coerceText(c.sourceLabel) || 'เบาะแสจากเนื้อเรื่อง',
+            reliability: c.reliability,
+            relatedNpcName: c.relatedNpcName ? coerceText(c.relatedNpcName) : undefined,
+          }))
+      : undefined,
+    tacticalEnemyHint:
+      tr.tacticalEnemyHint && typeof tr.tacticalEnemyHint === 'object' && tr.tacticalEnemyHint.name
+        ? tr.tacticalEnemyHint
+        : null,
+    npcDramaTriggered:
+      tr.npcDramaTriggered && typeof tr.npcDramaTriggered === 'object' && tr.npcDramaTriggered.title
+        ? tr.npcDramaTriggered
+        : null,
+    craftedLoot: Array.isArray(tr.craftedLoot) ? tr.craftedLoot : undefined,
     suggestedActions:
       normalizedSuggestions.length > 0
         ? normalizedSuggestions

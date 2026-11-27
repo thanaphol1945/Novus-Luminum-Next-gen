@@ -13,6 +13,7 @@ export interface ProviderHealthStatus {
   remainingMs: number;
   reason: string;
   keyBlocked: boolean;
+  blockedReason?: string;
 }
 
 export interface ServerHealthInfo {
@@ -113,8 +114,19 @@ export class AiRequestManager {
             .map((p) => info.providerStatuses?.[p]?.remainingMs || 60_000)
             .filter((ms) => ms > 0),
         );
+        const allKeyBlocked = this.configuredProviders.every(
+          (p) => info.providerStatuses?.[p]?.keyBlocked,
+        );
+        const hasFreeTierBlocked = this.configuredProviders.some(
+          (p) => info.providerStatuses?.[p]?.blockedReason === 'FREE_TIER_UNAVAILABLE',
+        );
+        const reason = allKeyBlocked
+          ? hasFreeTierBlocked
+            ? 'โปรเจกต์ของ GEMINI_API_KEY ยังไม่ได้เปิดใช้งาน Free Tier หรือ Billing'
+            : 'API Key ของ Free AI ไม่มีสิทธิ์หรือยังไม่พร้อมใช้งาน'
+          : 'เซิร์ฟเวอร์แจ้งว่าผู้ให้บริการ AI ฟรีที่ตั้งค่าไว้ติด Cooldown ชั่วคราว';
         this.enterCooldown(
-          'เซิร์ฟเวอร์แจ้งว่าผู้ให้บริการ AI ฟรีที่ตั้งค่าไว้ติด Cooldown ชั่วคราว',
+          reason,
           Number.isFinite(minRemaining) && minRemaining > 0 ? minRemaining : 60_000,
         );
       } else if (this.cooldownUntil > 0) {
@@ -233,9 +245,15 @@ export class AiRequestManager {
         reason: 'โควตา Free Tier เต็มชั่วคราว',
       };
     }
+    if (code === 'FREE_TIER_UNAVAILABLE') {
+      return {
+        shouldCooldown: true,
+        cooldownMs: 15 * 60_000,
+        reason: 'โปรเจกต์ของ GEMINI_API_KEY ยังไม่ได้เปิดใช้งาน Free Tier หรือ Billing',
+      };
+    }
     if (
       code === 'MISSING_API_KEY' ||
-      code === 'FREE_TIER_UNAVAILABLE' ||
       code === 'MISSING_OR_INVALID_KEY_SCOPE' ||
       code === 'INVALID_KEY' ||
       code === 'PERMISSION_DENIED'

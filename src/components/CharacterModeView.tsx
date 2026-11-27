@@ -16,6 +16,9 @@ import { EMOTION_PROFILES } from '../data/presets';
 import { getHaremStatusLabelThai, getHeroineArchetypeSpec } from '../utils/haremEngine';
 import { enrichCastMember } from '../utils/npcSimulation/npcEngine';
 
+import { Compass, Eye, Gift } from 'lucide-react';
+import type { PrivateChatSpecialAction } from '../utils/characterModeEngine';
+
 interface CharacterModeViewProps {
   session: SessionState;
   portraitImages?: Record<string, string>;
@@ -24,6 +27,11 @@ interface CharacterModeViewProps {
   selectedCharacterId: string | null;
   onSelectCharacter: (charId: string) => void;
   onSendMessage: (characterId: string, text: string) => Promise<void>;
+  onSpecialAction?: (
+    characterId: string,
+    action: PrivateChatSpecialAction,
+    itemName?: string,
+  ) => void;
   isSending: boolean;
   onBackToStory: () => void;
 }
@@ -36,10 +44,12 @@ export const CharacterModeView: React.FC<CharacterModeViewProps> = ({
   selectedCharacterId,
   onSelectCharacter,
   onSendMessage,
+  onSpecialAction,
   isSending,
   onBackToStory,
 }) => {
   const [draft, setDraft] = useState('');
+  const [selectedGift, setSelectedGift] = useState<string>(session.items?.[0] || '');
 
   const castList = session.cast || [];
   const activeChar: CastMember | undefined =
@@ -259,13 +269,68 @@ export const CharacterModeView: React.FC<CharacterModeViewProps> = ({
 
       {/* Right: Direct Conversation Stream */}
       <div className="flex min-h-[460px] flex-col rounded-2xl border border-white/10 bg-[#111521]">
-        <div className="border-b border-white/10 px-4 py-3">
-          <p className="text-xs font-bold text-white">
-            บทสนทนาส่วนตัวกับ {enriched.name}
-          </p>
-          <p className="text-[11px] text-slate-400">
-            ความทรงจำและค่าความสัมพันธ์ที่เปลี่ยนในห้องนี้จะเชื่อมกลับเข้าสู่ Story Mode ทันที
-          </p>
+        <div className="border-b border-white/10 px-4 py-3 flex flex-col gap-2.5">
+          <div>
+            <p className="text-xs font-bold text-white">
+              บทสนทนาส่วนตัวกับ {enriched.name}
+            </p>
+            <p className="text-[11px] text-slate-400">
+              ความทรงจำ เบาะแส และค่าความสัมพันธ์ที่เปลี่ยนในห้องนี้จะเชื่อมกลับเข้าสู่ Story Mode ทันที
+            </p>
+          </div>
+          {onSpecialAction && (
+            <div className="flex flex-wrap items-center gap-2">
+              {session.items.length > 0 && (
+                <select
+                  aria-label="เลือกไอเทมมอบเป็นของขวัญ"
+                  value={session.items.includes(selectedGift) ? selectedGift : session.items[0]}
+                  onChange={(e) => setSelectedGift(e.target.value)}
+                  className="rounded-lg border border-white/15 bg-black/40 px-2.5 py-1.5 text-[11px] text-slate-200 max-w-[170px]"
+                >
+                  {session.items.map((item, idx) => (
+                    <option key={`${item}-${idx}`} value={item}>
+                      {item}
+                    </option>
+                  ))}
+                </select>
+              )}
+              <button
+                type="button"
+                disabled={isSending || session.items.length === 0}
+                onClick={() =>
+                  onSpecialAction(
+                    enriched.id,
+                    'gift_item',
+                    session.items.includes(selectedGift) ? selectedGift : session.items[0],
+                  )
+                }
+                className="inline-flex items-center gap-1.5 rounded-lg border border-pink-400/35 bg-pink-500/15 hover:bg-pink-500/25 px-2.5 py-1.5 text-[11px] font-medium text-pink-200 whitespace-nowrap shrink-0 disabled:opacity-40 transition-colors"
+              >
+                <Gift className="w-3.5 h-3.5" />
+                <span>{session.items.length > 0 ? 'มอบของขวัญ' : 'ไม่มีของขวัญ'}</span>
+              </button>
+
+              <button
+                type="button"
+                disabled={isSending}
+                onClick={() => onSpecialAction(enriched.id, 'probe_secret')}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-amber-400/35 bg-amber-500/15 hover:bg-amber-500/25 px-2.5 py-1.5 text-[11px] font-medium text-amber-200 whitespace-nowrap shrink-0 disabled:opacity-40 transition-colors"
+              >
+                <Eye className="w-3.5 h-3.5" />
+                <span>สืบหาความลับ</span>
+              </button>
+
+              <button
+                type="button"
+                disabled={isSending}
+                onClick={() => onSpecialAction(enriched.id, 'coordinate_favor')}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-sky-400/35 bg-sky-500/15 hover:bg-sky-500/25 px-2.5 py-1.5 text-[11px] font-medium text-sky-200 whitespace-nowrap shrink-0 disabled:opacity-40 transition-colors"
+              >
+                <Compass className="w-3.5 h-3.5" />
+                <span>ขอแรงเครือข่าย & เปิดแผนที่</span>
+              </button>
+            </div>
+          )}
         </div>
 
         <div className="flex-1 space-y-3 overflow-y-auto p-4">

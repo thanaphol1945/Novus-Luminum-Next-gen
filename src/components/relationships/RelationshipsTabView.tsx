@@ -64,6 +64,7 @@ interface RelationshipsTabViewProps {
   onRemoveFamilyNode: (nodeId: string) => void;
   onRemoveFamilyEdge: (edgeId: string) => void;
   onRenameClan: (clanName: string) => void;
+  onResolveNpcDrama?: (eventId: string, choiceId: string) => void;
 }
 
 const DIMENSION_SPECS = [
@@ -101,6 +102,7 @@ export const RelationshipsTabView: React.FC<RelationshipsTabViewProps> = ({
   onRemoveFamilyNode,
   onRemoveFamilyEdge,
   onRenameClan,
+  onResolveNpcDrama,
 }) => {
   const [subView, setSubView] = useState<'family' | 'network' | 'timeline'>('family');
   const [affinityFilterCharId, setAffinityFilterCharId] = useState<string>('all');
@@ -161,8 +163,92 @@ export const RelationshipsTabView: React.FC<RelationshipsTabViewProps> = ({
     [session.affinityHistory, affinityFilterCharId],
   );
 
+  const pendingDramas = (session.npcDramaQueue || []).filter((d) => !d.resolved);
+
   return (
     <div className="space-y-6 py-1">
+      {/* Live NPC Drama Queue & Autonomy Status */}
+      {(pendingDramas.length > 0 || enrichedCastList.length > 0) && (
+        <section
+          data-testid="npc-drama-autonomy-panel"
+          className="rounded-2xl bg-[var(--nl-surface)] border border-white/10 p-4 space-y-3"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h3 className="text-xs sm:text-sm font-semibold text-white flex items-center gap-2">
+              <Sparkles className="w-4 h-4 text-rose-300" />
+              <span>เหตุการณ์ความสัมพันธ์ & ชีวิตประจำวันของตัวละคร (NPC Autonomy & Drama)</span>
+            </h3>
+            <span className="text-[11px] font-mono tabular-nums text-slate-400">
+              {pendingDramas.length > 0
+                ? `${pendingDramas.length} เหตุการณ์รอตัดสินใจ`
+                : `ตัวละครกำลังเคลื่อนไหวอิสระ ${enrichedCastList.length} คน`}
+            </span>
+          </div>
+
+          {pendingDramas.length > 0 && (
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+              {pendingDramas.map((drama) => (
+                <div
+                  key={drama.id}
+                  className="rounded-xl bg-[var(--nl-bg)] border border-rose-400/35 p-3.5 space-y-2.5"
+                >
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="text-xs font-semibold text-white">{drama.title}</div>
+                    <span className="text-[11px] font-mono text-rose-300 whitespace-nowrap shrink-0">
+                      {drama.kind === 'jealousy'
+                        ? 'แรงหึงหวง'
+                        : drama.kind === 'romance_milestone'
+                          ? 'จังหวะหัวใจ'
+                          : 'การชิงดี'}
+                    </span>
+                  </div>
+                  <p className="text-xs text-slate-300 leading-relaxed">{drama.summary}</p>
+                  <div className="flex flex-wrap gap-2 pt-1">
+                    {drama.choices.map((ch) => (
+                      <button
+                        key={ch.id}
+                        type="button"
+                        disabled={!onResolveNpcDrama}
+                        onClick={() => onResolveNpcDrama?.(drama.id, ch.id)}
+                        className="rounded-lg border border-white/15 bg-white/5 hover:bg-[var(--nl-accent)] hover:border-transparent px-2.5 py-1.5 text-[11px] font-medium text-slate-100 transition-colors"
+                      >
+                        {ch.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+
+          {enrichedCastList.length > 0 && (
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
+              {enrichedCastList.slice(0, 6).map((c) => {
+                const locName =
+                  session.map?.nodes?.find((n) => n.id === c.currentLocationNodeId)?.name?.split('—')[0]?.trim() ||
+                  session.location.split('—')[0].trim();
+                return (
+                  <div
+                    key={c.id}
+                    className="rounded-lg bg-[var(--nl-bg)] border border-white/10 px-3 py-2 flex items-center justify-between gap-2 text-xs"
+                  >
+                    <div className="min-w-0">
+                      <div className="font-medium text-white truncate">{c.name}</div>
+                      <div className="text-[11px] text-slate-400 truncate">
+                        {locName} · {c.currentActivity || 'สังเกตการณ์'}
+                      </div>
+                    </div>
+                    <span className="font-mono tabular-nums text-[11px] text-emerald-300 whitespace-nowrap shrink-0">
+                      {c.affinity}%
+                    </span>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </section>
+      )}
+
       {/* Sub-navigation bar inside Relationships tab */}
       <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl bg-[var(--nl-surface)] border border-white/10 p-3 sm:px-4">
         <div className="flex flex-wrap items-center gap-1.5">

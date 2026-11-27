@@ -120,3 +120,29 @@ test('AiRequestManager stays online when Gemini is cooling down if another free 
   assert.equal(mgr.isCooldownActive(), false);
   assert.deepEqual(mgr.getSnapshot().configuredProviders, ['gemini', 'groq']);
 });
+
+test('AiRequestManager surfaces FREE_TIER_UNAVAILABLE reason when all configured keys are blocked for free tier', () => {
+  const mgr = new AiRequestManager(2, 30_000);
+  mgr.setServerHealth({
+    aiConfigured: true,
+    configuredProviders: ['gemini'],
+    providerStatuses: {
+      gemini: {
+        configured: true,
+        cooldownActive: false,
+        remainingMs: 900_000,
+        reason: '',
+        keyBlocked: true,
+        blockedReason: 'FREE_TIER_UNAVAILABLE',
+      },
+      groq: { configured: false, cooldownActive: false, remainingMs: 0, reason: '', keyBlocked: false },
+      openrouter: { configured: false, cooldownActive: false, remainingMs: 0, reason: '', keyBlocked: false },
+      mistral: { configured: false, cooldownActive: false, remainingMs: 0, reason: '', keyBlocked: false },
+      cerebras: { configured: false, cooldownActive: false, remainingMs: 0, reason: '', keyBlocked: false },
+    },
+  });
+
+  const snap = mgr.getSnapshot();
+  assert.equal(snap.cooldownActive, true);
+  assert.match(snap.cooldownReason, /Free Tier|Billing/);
+});

@@ -111,10 +111,23 @@ export function isTransientAiError(err: unknown): boolean {
   );
 }
 
+export function isModelUnavailableError(err: unknown): boolean {
+  const msg = err instanceof Error ? err.message : String(err || '');
+  return /NO_ACCESSIBLE_MODELS|model_not_found|model_decommissioned|does not exist or you do not have access to it|not found for API version|unknown model|"status"\s*:\s*404\b|\bHTTP\s*404\b|\bstatus\s+404\b/i.test(
+    msg,
+  );
+}
+
+export function isFreeTierUnavailableError(err: unknown): boolean {
+  const msg = err instanceof Error ? err.message : String(err || '');
+  return /free tier is not available|GEMINI_FREE_TIER_UNAVAILABLE/i.test(msg);
+}
+
 export function isGeminiPermanentKeyError(err: unknown): boolean {
   const msg = err instanceof Error ? err.message : String(err || '');
   if (/response_format|json_object/i.test(msg)) return false;
-  return /MISSING_GEMINI_API_KEY|MISSING_PROVIDER_API_KEY|NO_CONFIGURED_AI_PROVIDERS|free tier is not available|ACCESS_TOKEN_SCOPE_INSUFFICIENT|PERMISSION_DENIED|API_KEY_INVALID|invalid_api_key|Incorrect API key|Authentication Fails|"status"\s*:\s*(400|401|403)\b|\bHTTP\s*(400|401|403)\b|\bstatus\s+(400|401|403)\b|\((400|401|403)\)/i.test(
+  if (isModelUnavailableError(err)) return false;
+  return /MISSING_GEMINI_API_KEY|MISSING_PROVIDER_API_KEY|NO_CONFIGURED_AI_PROVIDERS|GEMINI_FREE_TIER_UNAVAILABLE|PROVIDER_KEY_PERMISSION_DENIED|free tier is not available|ACCESS_TOKEN_SCOPE_INSUFFICIENT|PERMISSION_DENIED|API_KEY_INVALID|invalid_api_key|Incorrect API key|Authentication Fails|"status"\s*:\s*(400|401|403)\b|\bHTTP\s*(400|401|403)\b|\bstatus\s+(400|401|403)\b|\((400|401|403)\)/i.test(
     msg,
   );
 }
@@ -122,6 +135,7 @@ export function isGeminiPermanentKeyError(err: unknown): boolean {
 export function isGeminiFallbackEligibleError(err: unknown, signal?: AbortSignal): boolean {
   if (isClientAbortedError(err, signal)) return false;
   if (
+    isModelUnavailableError(err) ||
     isGeminiPermanentKeyError(err) ||
     isQuotaExhaustedError(err) ||
     isTimeoutError(err) ||
@@ -160,10 +174,11 @@ export function resolveApiErrorPayload(err: unknown): ApiErrorPayload {
       retryAfterMs: 60_000,
     };
   }
-  if (/free tier is not available/i.test(safeMsg)) {
+  if (/free tier is not available|GEMINI_FREE_TIER_UNAVAILABLE/i.test(safeMsg)) {
     return {
       status: 403,
-      error: 'โปรเจกต์ของ API Key นี้ยังไม่ได้เปิดใช้งาน Free Tier กรุณาตรวจสอบใน Settings > Secrets',
+      error:
+        'โปรเจกต์ของ GEMINI_API_KEY นี้ยังไม่ได้เปิดใช้งาน Free Tier กรุณาตรวจสอบหรือเลือกคีย์ที่เปิด Billing ใน Settings > Secrets (หรือเพิ่มคีย์ฟรีค่ายอื่น เช่น GROQ_API_KEY / OPENROUTER_API_KEY)',
       code: 'FREE_TIER_UNAVAILABLE',
       detail: summary,
     };
@@ -176,7 +191,7 @@ export function resolveApiErrorPayload(err: unknown): ApiErrorPayload {
       detail: summary,
     };
   }
-  if (/401|403|PERMISSION_DENIED|Authentication Fails|invalid_api_key/i.test(safeMsg)) {
+  if (/401|403|PERMISSION_DENIED|PROVIDER_KEY_PERMISSION_DENIED|Authentication Fails|invalid_api_key/i.test(safeMsg)) {
     return {
       status: 403,
       error: 'API Key ไม่มีสิทธิ์ใช้งานโมเดลนี้ กรุณาตรวจสอบคีย์ใน Settings > Secrets',
@@ -207,6 +222,15 @@ export function resolveApiErrorPayload(err: unknown): ApiErrorPayload {
       status: 503,
       error: 'โมเดล Free Tier กำลังมีผู้ใช้งานหนาแน่นชั่วคราว (503) กรุณากด "ลองใหม่"',
       code: 'AI_SERVICE_BUSY',
+      detail: summary,
+    };
+  }
+  if (isModelUnavailableError(err)) {
+    return {
+      status: 502,
+      error:
+        'โมเดล AI ที่เลือกไม่พร้อมใช้งานหรือไม่มีสิทธิ์เข้าถึงชั่วคราว กรุณาเลือกโหมด "อัตโนมัติ (แนะนำ)" ใน Settings แล้วลองใหม่',
+      code: 'MODEL_UNAVAILABLE',
       detail: summary,
     };
   }

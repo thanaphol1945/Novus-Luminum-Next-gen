@@ -398,7 +398,7 @@ export const SettingsWorkspaceView: React.FC<SettingsWorkspaceViewProps> = ({
                   {aiServerConfigured === false
                     ? 'ยังไม่พบคีย์ Free AI บนเซิร์ฟเวอร์ — กรุณาตั้งค่า GEMINI_API_KEY (หรือคีย์ฟรีค่ายอื่น) ใน Settings > Secrets'
                     : aiRuntime.cooldownActive
-                      ? `ผู้ให้บริการ AI อยู่ในช่วง Cooldown (${Math.ceil(aiRuntime.cooldownRemainingMs / 1000)}s) — กดรีเฟรชหรือรอสักครู่แล้วลองใหม่`
+                      ? `${aiRuntime.cooldownReason || `ผู้ให้บริการ AI อยู่ในช่วง Cooldown`} (${Math.ceil(aiRuntime.cooldownRemainingMs / 1000)}s) — ตรวจสอบคีย์ใน Settings > Secrets หรือกดรีเฟรชหลังแก้คีย์`
                       : `พร้อมใช้งาน ${aiRuntime.configuredProviders.length} ค่ายฟรี (${aiRuntime.configuredProviders.map((p) => FREE_PROVIDER_SPECS[p].shortName).join(', ')}) โดยใช้โมเดลหลักที่เลือกเป็นอันดับแรก`}
                 </div>
               </div>
@@ -412,6 +412,10 @@ export const SettingsWorkspaceView: React.FC<SettingsWorkspaceViewProps> = ({
                   st?.configured ?? aiRuntime.configuredProviders.includes(providerId);
                 const isCooling = Boolean(st?.cooldownActive);
                 const isBlocked = Boolean(st?.keyBlocked);
+                const blockedBadgeLabel =
+                  st?.blockedReason === 'FREE_TIER_UNAVAILABLE'
+                    ? ' (ไม่มี Free Tier)'
+                    : ' (คีย์ไม่พร้อม)';
                 return (
                   <span
                     key={providerId}
@@ -428,11 +432,13 @@ export const SettingsWorkspaceView: React.FC<SettingsWorkspaceViewProps> = ({
                     }`}
                   >
                     {spec.shortName}
-                    {isCooling
-                      ? ` (${Math.ceil((st?.remainingMs || 0) / 1000)}s)`
-                      : isConfigured
-                        ? ' ✓'
-                        : ''}
+                    {isBlocked
+                      ? blockedBadgeLabel
+                      : isCooling
+                        ? ` (${Math.ceil((st?.remainingMs || 0) / 1000)}s)`
+                        : isConfigured
+                          ? ' ✓'
+                          : ''}
                   </span>
                 );
               })}

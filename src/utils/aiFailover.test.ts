@@ -8,8 +8,10 @@ import {
   clearGeminiKeyBlock,
   clearGeminiQuotaCooldown,
   extractOpenAiSseDelta,
+  filterDiscoveredChatModels,
   getConfiguredProviders,
   getGeminiQuotaCooldownInfo,
+  getProviderStatuses,
   isGeminiQuotaCooldownActive,
   isGeminiTemporarilyBlocked,
   isProviderCooldownActive,
@@ -17,6 +19,8 @@ import {
   markGeminiQuotaCooldown,
   markModelCooldown,
   markProviderCooldown,
+  markProviderKeyBlocked,
+  resolveEmptyAttemptsErrorCode,
   resolveFreeAiMode,
   resolveFreeModel,
 } from './aiFailover';
@@ -59,21 +63,29 @@ test('resolveFreeAiMode migrates legacy modes and enforces zero-cost free-tier m
   assert.equal(resolveFreeAiMode('invalid'), 'auto');
 
   assert.equal(resolveFreeModel('gemini-3.1-flash-lite'), 'gemini-3.1-flash-lite');
-  assert.equal(resolveFreeModel('llama-3.3-70b-versatile'), 'llama-3.3-70b-versatile');
+  assert.equal(resolveFreeModel('openai/gpt-oss-120b'), 'openai/gpt-oss-120b');
+  assert.equal(resolveFreeModel('openrouter/free'), 'openrouter/free');
   assert.equal(resolveFreeModel('deepseek/deepseek-chat-v3-0324:free'), 'deepseek/deepseek-chat-v3-0324:free');
   assert.equal(resolveFreeModel('mistral-small-latest'), 'mistral-small-latest');
   assert.equal(resolveFreeModel('llama-3.3-70b'), 'llama-3.3-70b');
-  // Paid / deprecated models must always fall back to DEFAULT_FREE_MODEL
+  // Paid / unsupported models must always fall back to DEFAULT_FREE_MODEL
   assert.equal(resolveFreeModel('gemini-1.5-pro'), DEFAULT_FREE_MODEL);
   assert.equal(resolveFreeModel('gemini-4-carbon'), DEFAULT_FREE_MODEL);
   assert.equal(resolveFreeModel('gemini-3.1-flash-lite-image'), DEFAULT_FREE_MODEL);
   assert.equal(resolveFreeModel('openai/gpt-4o'), DEFAULT_FREE_MODEL);
+  // Deprecated / restricted Groq Llama models migrate smoothly to active Groq production models
+  assert.equal(resolveFreeModel('llama-3.1-8b-instant'), 'openai/gpt-oss-20b');
+  assert.equal(resolveFreeModel('llama-3.3-70b-versatile'), 'openai/gpt-oss-120b');
+  assert.equal(
+    FREE_MODEL_CATALOG.some((m) => m.id === 'llama-3.1-8b-instant' || m.id === 'llama-3.3-70b-versatile'),
+    false,
+  );
 
-  // Every OpenRouter model in catalog must carry :free suffix
+  // Every OpenRouter model in catalog must be openrouter/free or carry :free suffix
   const openRouterModels = FREE_MODEL_CATALOG.filter((m) => m.provider === 'openrouter');
   assert.ok(openRouterModels.length >= 4);
   for (const m of openRouterModels) {
-    assert.ok(m.id.endsWith(':free'), `OpenRouter model ${m.id} must be :free`);
+    assert.ok(m.id === 'openrouter/free' || m.id.endsWith(':free'), `OpenRouter model ${m.id} must be free`);
   }
 });
 
@@ -105,7 +117,7 @@ test('per-provider and per-model cooldowns isolate failures and cascade across c
   });
   assert.equal(autoAfterGemini429.some((a) => a.provider === 'gemini'), false);
   assert.equal(autoAfterGemini429[0]?.provider, 'groq');
-  assert.equal(autoAfterGemini429[0]?.model, 'llama-3.3-70b-versatile');
+  assert.equal(autoAfterGemini429[0]?.model, 'openai/gpt-oss-120b');
   assert.ok(autoAfterGemini429.some((a) => a.provider === 'openrouter'));
 
   // In gemini-only mode, cooled Gemini yields empty list -> client falls back offline
@@ -145,4 +157,65 @@ test('extractOpenAiSseDelta parses text deltas and [DONE] markers cleanly', () =
   );
   assert.deepEqual(extractOpenAiSseDelta('[DONE]'), { done: true, text: '' });
   assert.deepEqual(extractOpenAiSseDelta('{malformed'), { done: false, text: '' });
+});
+
+test('resolveEmptyAttemptsErrorCode distinguishes FREE_TIER_UNAVAILABLE key block from 429 rate-limit cooldown', () => {
+  clearAllProviderCooldowns();
+  const geminiOnlyEnv = { GEMINI_API_KEY: 'AIzaNoFreeTier_1234567890' };
+
+  markProviderKeyBlocked(
+    'gemini',
+    geminiOnlyEnv.GEMINI_API_KEY,
+    15 * 60_000,
+    1000,
+    'FREE_TIER_UNAVAILABLE',
+  );
+
+  const statuses = getProviderStatuses(geminiOnlyEnv, 2000);
+  assert.equal(statuses.gemini.keyBlocked, true);
+  assert.equal(statuses.gemini.blockedReason, 'FREE_TIER_UNAVAILABLE');
+
+  assert.deepEqual(
+    buildFreeModelAttemptOrder({ mode: 'auto', preferredModel: 'gemini-4-hydrogen', env: geminiOnlyEnv, now: 2000 }),
+    [],
+  );
+  assert.equal(
+    resolveEmptyAttemptsErrorCode({ mode: 'auto', env: geminiOnlyEnv, now: 2000 }),
+    'GEMINI_FREE_TIER_UNAVAILABLE',
+  );
+
+  // If Gemini is key-blocked and Groq models all failed with _UNAVAILABLE, do NOT falsely report RATE_LIMITED
+  const geminiAndGroqEnv = {
+    GEMINI_API_KEY: 'AIzaNoFreeTier_1234567890',
+    GROQ_API_KEY: 'gsk_test_1234567890',
+  };
+  for (const m of FREE_MODEL_CATALOG.filter((spec) => spec.provider === 'groq')) {
+    markModelCooldown(m.id, `${m.id}_UNAVAILABLE`, 15 * 60_000, 2000);
+  }
+  assert.equal(
+    resolveEmptyAttemptsErrorCode({ mode: 'auto', env: geminiAndGroqEnv, now: 2500 }),
+    'NO_ACCESSIBLE_MODELS',
+  );
+
+  // filterDiscoveredChatModels strips audio/guard/paid models and keeps prioritized chat models
+  assert.deepEqual(
+    filterDiscoveredChatModels('groq', [
+      'whisper-large-v3',
+      'meta-llama/llama-guard-4-12b',
+      'openai/gpt-oss-20b',
+      'openai/gpt-oss-120b',
+    ]),
+    ['openai/gpt-oss-120b', 'openai/gpt-oss-20b'],
+  );
+  assert.deepEqual(
+    filterDiscoveredChatModels('openrouter', [
+      'openai/gpt-4o',
+      'anthropic/claude-3.5-sonnet',
+      'deepseek/deepseek-chat-v3-0324:free',
+      'openrouter/free',
+    ]),
+    ['openrouter/free', 'deepseek/deepseek-chat-v3-0324:free'],
+  );
+
+  clearAllProviderCooldowns();
 });

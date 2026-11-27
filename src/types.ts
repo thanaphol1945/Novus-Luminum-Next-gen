@@ -630,12 +630,33 @@ export type StoryDomainEventType =
   | 'politics_acted'
   | 'politics_incident'
   | 'map_traveled'
-  | 'quest_progressed';
+  | 'quest_progressed'
+  | 'combat_resolved'
+  | 'item_crafted'
+  | 'gear_equipped'
+  | 'base_upgraded'
+  | 'clue_discovered'
+  | 'case_solved'
+  | 'npc_drama_resolved'
+  | 'travel_encounter_resolved'
+  | 'fog_cleared';
 
 export interface StoryDomainEvent {
   id: string;
   type: StoryDomainEventType;
-  sourceSystem: 'relationships' | 'family' | 'economy' | 'politics' | 'map' | 'quests' | 'narrative';
+  sourceSystem:
+    | 'relationships'
+    | 'family'
+    | 'economy'
+    | 'politics'
+    | 'map'
+    | 'quests'
+    | 'narrative'
+    | 'combat'
+    | 'crafting'
+    | 'base'
+    | 'investigation'
+    | 'npc_drama';
   turn: number;
   summary: string;
   payload: Record<string, unknown>;
@@ -838,6 +859,8 @@ export interface CitySubLocation {
   sceneKey?: SceneVisualKey;
 }
 
+export type NodeExplorationState = 'fogged' | 'rumored' | 'charted' | 'mastered';
+
 export interface MapNode {
   id: string;
   name: string;
@@ -852,6 +875,9 @@ export interface MapNode {
   discoveredAtTurn?: number;
   visitCount?: number;
   isCleared?: boolean;
+  explorationState?: NodeExplorationState;
+  lastScoutedTurn?: number;
+  hasStrongholdOutpost?: boolean;
   notes?: string;
   cgUrl?: string;
   realmId?: string;
@@ -996,6 +1022,206 @@ export interface DungeonMindCheck {
   reason: string;
 }
 
+export type EquipmentSlot = 'weapon' | 'armor' | 'accessory' | 'relic';
+
+export type GearRarity = 'Common' | 'Uncommon' | 'Rare' | 'Epic' | 'Legendary';
+
+export interface GearItem {
+  id: string;
+  name: string;
+  slot: EquipmentSlot;
+  rarity: GearRarity;
+  statBonuses: Partial<RpgStats>;
+  hpBonus?: number;
+  mpBonus?: number;
+  traitLabel?: string;
+  description: string;
+  craftedAtTurn?: number;
+  valueGold: number;
+}
+
+export interface CraftingRecipe {
+  id: string;
+  name: string;
+  resultType: 'gear' | 'item' | 'gift';
+  gearSlot?: EquipmentSlot;
+  rarity: GearRarity;
+  requiredForgeLevel: number;
+  goldCost: number;
+  requiredCommodities: Array<{ commodityId: string; label: string; qty: number }>;
+  requiredItems?: string[];
+  statBonuses?: Partial<RpgStats>;
+  hpBonus?: number;
+  mpBonus?: number;
+  traitLabel?: string;
+  description: string;
+}
+
+export type PartyRole = 'vanguard' | 'striker' | 'tactician' | 'support';
+
+export interface PartyMemberAssignment {
+  id: string; // 'protagonist' or castId
+  name: string;
+  role: PartyRole;
+  isProtagonist?: boolean;
+  bonusTag: string;
+}
+
+export interface TacticalEnemyState {
+  id: string;
+  name: string;
+  archetype: 'duelist' | 'guardian' | 'arcanist' | 'boss' | 'bandit';
+  hp: number;
+  maxHp: number;
+  guard: number;
+  maxGuard: number;
+  attackPower: number;
+  weaknessStat: keyof RpgStats;
+  weaknessPower?: PowerCategoryId;
+  intentLabel: string;
+  rewardGold: number;
+  rewardXp: number;
+  lootItem?: string;
+  broken?: boolean;
+}
+
+export interface SkillComboDefinition {
+  id: string;
+  name: string;
+  skillNames: string[];
+  multiplier: number;
+  guardBreakBonus: number;
+  effectNote: string;
+}
+
+export interface TacticalCombatState {
+  active: boolean;
+  round: number;
+  selectedSkillIds: string[];
+  enemy: TacticalEnemyState | null;
+  lastClashSummary?: string;
+  lastComboName?: string;
+  totalDamageDealt: number;
+  victoriesCount: number;
+}
+
+export type BaseFacilityId =
+  | 'forge'
+  | 'guildhall'
+  | 'intel_bureau'
+  | 'training_grounds'
+  | 'infirmary';
+
+export interface BaseFacilityState {
+  id: BaseFacilityId;
+  name: string;
+  level: number; // 0-5
+  maxLevel: number;
+  bonusSummary: string;
+  upgradeGoldCost: number;
+  materialQtyCost: number;
+}
+
+export interface StrongholdState {
+  name: string;
+  outpostNodeId: string;
+  outpostNodeName: string;
+  totalLevel: number;
+  facilities: BaseFacilityState[];
+  lastMaintenanceTurn?: number;
+}
+
+export type ClueSourceSystem =
+  | 'story'
+  | 'private_chat'
+  | 'map_scout'
+  | 'intel_bureau'
+  | 'politics'
+  | 'combat';
+
+export type ClueReliability = 'rumor' | 'corroborated' | 'verified';
+
+export interface InvestigationClue {
+  id: string;
+  caseId: string;
+  title: string;
+  detail: string;
+  sourceSystem: ClueSourceSystem;
+  sourceLabel: string;
+  reliability: ClueReliability;
+  discoveredAtTurn: number;
+  relatedNpcName?: string;
+  relatedFactionId?: string;
+}
+
+export interface InvestigationCase {
+  id: string;
+  title: string;
+  mysterySummary: string;
+  suspects: string[];
+  linkedFactionId?: string;
+  requiredClues: number;
+  status: 'open' | 'deduced' | 'solved';
+  deducedTruth?: string;
+  rewardGold: number;
+  rewardXp: number;
+  solvedAtTurn?: number;
+}
+
+export interface TravelEncounterChoice {
+  id: string;
+  label: string;
+  style: 'combat' | 'negotiate' | 'sneak' | 'pay';
+  statCheck?: keyof RpgStats;
+  goldCost?: number;
+  riskNote: string;
+}
+
+export interface TravelEncounterEvent {
+  id: string;
+  title: string;
+  description: string;
+  kind: 'ambush' | 'merchant' | 'shrine' | 'intel_courier' | 'checkpoint';
+  targetNodeId: string;
+  targetNodeName: string;
+  targetSubLocationId?: string;
+  dangerLevel: number;
+  choices: TravelEncounterChoice[];
+}
+
+export interface NpcDramaEvent {
+  id: string;
+  kind: 'jealousy' | 'rivalry' | 'romance_milestone' | 'secret_pact' | 'faction_clash';
+  title: string;
+  summary: string;
+  involvedCastIds: string[];
+  involvedNames: string[];
+  triggeredAtTurn: number;
+  resolved: boolean;
+  resolutionNote?: string;
+  choices: Array<{
+    id: string;
+    label: string;
+    affinityDelta: number;
+    harmonyDelta: number;
+    rivalryDelta: number;
+    standingDelta?: number;
+    outcomeText: string;
+  }>;
+}
+
+export interface AchievementPerk {
+  id: string;
+  name: string;
+  domain: AchievementCategory;
+  description: string;
+  statBonuses: Partial<RpgStats>;
+  tradeDiscountPercent?: number;
+  clueBonusPercent?: number;
+  combatPowerBonusPercent?: number;
+  requiredCategoryCount: number;
+}
+
 export interface TurnSnapshot {
   id: string;
   messageIndex: number;
@@ -1034,6 +1260,16 @@ export interface TurnSnapshot {
   activeSpotlightCastId?: string;
   familyTree?: FamilyTreeState;
   eventBusLogs?: EventBusLogEntry[];
+  gearInventory?: GearItem[];
+  equippedGear?: Partial<Record<EquipmentSlot, GearItem>>;
+  partyLineup?: PartyMemberAssignment[];
+  tacticalState?: TacticalCombatState;
+  stronghold?: StrongholdState;
+  investigationCases?: InvestigationCase[];
+  investigationClues?: InvestigationClue[];
+  activeTravelEncounter?: TravelEncounterEvent | null;
+  npcDramaQueue?: NpcDramaEvent[];
+  equippedPerkIds?: string[];
   suggestedActions: SuggestedActionItem[];
 }
 
@@ -1101,6 +1337,16 @@ export interface SessionState {
   familyTree?: FamilyTreeState;
   eventBusLogs?: EventBusLogEntry[];
   characterChats?: Record<string, CharacterChatMessage[]>;
+  gearInventory?: GearItem[];
+  equippedGear?: Partial<Record<EquipmentSlot, GearItem>>;
+  partyLineup?: PartyMemberAssignment[];
+  tacticalState?: TacticalCombatState;
+  stronghold?: StrongholdState;
+  investigationCases?: InvestigationCase[];
+  investigationClues?: InvestigationClue[];
+  activeTravelEncounter?: TravelEncounterEvent | null;
+  npcDramaQueue?: NpcDramaEvent[];
+  equippedPerkIds?: string[];
 }
 
 export interface PlayHistoryItem {
@@ -1417,6 +1663,33 @@ export interface TurnResult {
     category: WorldEventCategory;
     severity?: 'minor' | 'moderate' | 'major' | 'critical';
     consequences?: string[];
+  } | null;
+  newClues?: Array<{
+    caseId?: string;
+    title: string;
+    detail: string;
+    sourceLabel?: string;
+    reliability?: ClueReliability;
+    relatedNpcName?: string;
+  }>;
+  tacticalEnemyHint?: {
+    name: string;
+    archetype?: TacticalEnemyState['archetype'];
+    weaknessStat?: keyof RpgStats;
+    intentLabel?: string;
+  } | null;
+  npcDramaTriggered?: {
+    kind: NpcDramaEvent['kind'];
+    title: string;
+    summary: string;
+    involvedNames: string[];
+  } | null;
+  craftedLoot?: {
+    name: string;
+    slot: EquipmentSlot;
+    rarity: GearRarity;
+    statBonuses?: Partial<RpgStats>;
+    description?: string;
   } | null;
   suggestedActions: SuggestedActionInput[];
   engineLabel: string;

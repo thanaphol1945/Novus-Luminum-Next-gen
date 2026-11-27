@@ -325,22 +325,22 @@ export function dispatchStoryBusEvents(
       }
     }
 
-    if (event.type === 'map_traveled') {
-      const destName = String(event.payload.nodeName || locationLabel);
+    if (event.type === 'map_traveled' || event.type === 'fog_cleared' || event.type === 'travel_encounter_resolved') {
+      const destName = String(event.payload.nodeName || event.payload.locationName || locationLabel);
       const subName = event.payload.subLocationName
         ? String(event.payload.subLocationName)
         : '';
       nextQuests = nextQuests.map((q) => {
         if (
           q.status === 'active' &&
-          (q.description?.includes(destName) || q.title.includes(destName))
+          (q.description?.includes(destName) || q.title.includes(destName) || event.type === 'fog_cleared')
         ) {
-          const nextPct = Math.min(100, (q.progressPercent || 0) + 30);
-          cascades.push(`เควส: ถึงพื้นที่เป้าหมาย "${destName}" (${nextPct}%)`);
+          const nextPct = Math.min(100, (q.progressPercent || 0) + (event.type === 'fog_cleared' ? 15 : 30));
+          cascades.push(`เควส: "${q.title}" คืบหน้าเป็น ${nextPct}% จากการสำรวจ ${destName}`);
           return {
             ...q,
             progressPercent: nextPct,
-            lastUpdateNote: `เดินทางถึง ${subName || destName}`,
+            lastUpdateNote: `เดินทาง/เปิดหมอก ณ ${subName || destName}`,
           };
         }
         return q;
@@ -348,6 +348,111 @@ export function dispatchStoryBusEvents(
       if (subName) {
         cascades.push(`แผนที่ & พื้นที่: เขต ${subName} ปรับตัวคูณราคาและ NPC ประจำจุด`);
       }
+      if (event.type === 'fog_cleared' || event.type === 'travel_encounter_resolved') {
+        nextWorldMeters = nextWorldMeters.map((m) =>
+          m.category === 'reputation' || m.id === 'reputation'
+            ? { ...m, value: Math.min(m.max, m.value + 2), lastDelta: 2 }
+            : m,
+        );
+        cascades.push('แผนที่โลก: หมอกจางลงและเผยเส้นทางเชื่อมโยงใกล้เคียง');
+      }
+    }
+
+    if (event.type === 'combat_resolved') {
+      const victory = Boolean(event.payload.victory);
+      const enemyName = String(event.payload.enemyName || 'ศัตรู');
+      if (victory) {
+        nextQuests = nextQuests.map((q) => {
+          if (q.status === 'active' && (q.progressPercent || 0) < 100) {
+            const nextPct = Math.min(100, (q.progressPercent || 0) + 25);
+            return { ...q, progressPercent: nextPct, lastUpdateNote: `พิชิต ${enemyName}` };
+          }
+          return q;
+        });
+        nextWorldMeters = nextWorldMeters.map((m) =>
+          m.category === 'reputation' || m.category === 'arcane' || m.id === 'reputation' || m.id === 'awakening'
+            ? { ...m, value: Math.min(m.max, m.value + 3), lastDelta: 3 }
+            : m,
+        );
+        nextLedger = [
+          {
+            id: `wevt-combat-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
+            title: `ชนะศึก: ${enemyName}`,
+            summary: event.summary,
+            category: 'military' as const,
+            severity: 'moderate' as const,
+            turn: event.turn,
+            worldTime: worldTimeLabel,
+            location: locationLabel,
+            involvedFactions: [],
+            involvedCharacters: [],
+            consequences: ['ชื่อเสียงและภารกิจคืบหน้าจากชัยชนะ'],
+            isRumor: false,
+          },
+          ...nextLedger,
+        ].slice(0, 60);
+        cascades.push('เควส & ชื่อเสียง: ชัยชนะในสนามรบดันความคืบหน้าภารกิจ +25% และค่าชื่อเสียงโลก +3');
+      }
+    }
+
+    if (event.type === 'item_crafted' || event.type === 'gear_equipped') {
+      const itemName = String(event.payload.itemName || 'อุปกรณ์');
+      if (nextEconomy) {
+        nextEconomy.netWorth = Math.max(0, nextEconomy.netWorth + (event.type === 'item_crafted' ? 15 : 5));
+        cascades.push(`เศรษฐกิจ: มูลค่าทรัพย์สินเพิ่มจาก "${itemName}"`);
+      }
+      nextCast = nextCast.map((member) => {
+        if (!member.isPrimary || !member.relationshipDimensions) return member;
+        return {
+          ...member,
+          relationshipDimensions: {
+            ...member.relationshipDimensions,
+            respect: Math.min(100, member.relationshipDimensions.respect + 1),
+          },
+        };
+      });
+      cascades.push('ตัวละคร & ปาร์ตี้: อัปเดตสเตตัสจริงในสนามรบและทอยเต๋า Dungeon Mind');
+    }
+
+    if (event.type === 'base_upgraded') {
+      const facilityName = String(event.payload.facilityName || 'ฐานที่มั่น');
+      if (nextPolitics && nextPolitics.factions.length > 0) {
+        const leadFac = nextPolitics.factions[0];
+        const nextStanding = Math.min(100, leadFac.playerStanding + 3);
+        nextPolitics.factions[0] = {
+          ...leadFac,
+          playerStanding: nextStanding,
+          diplomaticStatus: resolveDiplomaticStatusFromStanding(nextStanding),
+        };
+        cascades.push(`การเมือง: ${leadFac.name} ยอมรับอิทธิพลของ ${facilityName} (+3 Standing)`);
+      }
+      nextFlags = upsertConsequenceFlag(nextFlags, {
+        key: 'base_expanded',
+        label: `ขยายฐานที่มั่น: ${facilityName}`,
+        value: true,
+        originTurn: event.turn,
+        originEvent: event.summary,
+        category: 'economic',
+      });
+      cascades.push('ตัวละคร & สืบสวน: โบนัสฐานที่มั่นใหม่มีผลกับคราฟต์และ WorldTick ทันที');
+    }
+
+    if (event.type === 'clue_discovered' || event.type === 'case_solved') {
+      const caseTitle = String(event.payload.caseTitle || event.summary);
+      if (event.type === 'case_solved') {
+        nextWorldMeters = nextWorldMeters.map((m) =>
+          m.category === 'politics' || m.category === 'reputation' || m.id === 'intel'
+            ? { ...m, value: Math.min(m.max, m.value + 5), lastDelta: 5 }
+            : m,
+        );
+        cascades.push(`เหตุการณ์โลก: เปิดโปง "${caseTitle}" เปลี่ยนข่าวลือเป็นข้อเท็จจริง`);
+      } else {
+        cascades.push('บอร์ดสืบสวน: เชื่อมโยงเบาะแสเข้าแฟ้มคดีและบันทึกความจำโลกแล้ว');
+      }
+    }
+
+    if (event.type === 'npc_drama_resolved') {
+      cascades.push('ความสัมพันธ์ & แชทส่วนตัว: ปรับท่าที NPC และบันทึกในเหตุการณ์โลกแล้ว');
     }
 
     const logEntry: EventBusLogEntry = {

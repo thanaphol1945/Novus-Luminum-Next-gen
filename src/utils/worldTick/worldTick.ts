@@ -18,6 +18,9 @@ import {
   getCurrentRealmAndSubLocation,
   recalculateEconomyNetWorth,
 } from '../simulationEngine';
+import { computeStrongholdBonuses } from '../crafting/craftingAndBaseEngine';
+import { discoverInvestigationClue } from '../investigation/investigationEngine';
+import { evaluateAndQueueNpcDrama } from '../npcSimulation/npcDramaEngine';
 
 export interface WorldTickReport {
   previousClock: WorldClockState;
@@ -247,6 +250,49 @@ export function runWorldTick(
     ...workingSession,
     worldEventLedger: workingLedger,
   };
+
+  // Step 11: Stronghold Passives (Guildhall dividends, Infirmary recovery, Intel Bureau clue trickle) & NPC Drama evaluation
+  const basePassives = computeStrongholdBonuses(workingSession.stronghold);
+  if (
+    workingSession.stronghold &&
+    (basePassives.passiveGoldPerTick > 0 ||
+      basePassives.passiveHealHp > 0 ||
+      basePassives.intelDiscoveryPower > 0) &&
+    (minutesDelta >= 20 || phaseChanged)
+  ) {
+    const nextGoldWithDiv = workingSession.rpg.gold + basePassives.passiveGoldPerTick;
+    workingSession = {
+      ...workingSession,
+      rpg: {
+        ...workingSession.rpg,
+        gold: nextGoldWithDiv,
+        hp: Math.min(workingSession.rpg.maxHp, workingSession.rpg.hp + basePassives.passiveHealHp),
+        mp: Math.min(workingSession.rpg.maxMp, workingSession.rpg.mp + basePassives.passiveHealMp),
+      },
+      economy: workingSession.economy
+        ? {
+            ...workingSession.economy,
+            wallet: nextGoldWithDiv,
+          }
+        : workingSession.economy,
+    };
+    if (basePassives.intelDiscoveryPower > 0 && phaseChanged) {
+      const intelClueRes = discoverInvestigationClue(workingSession, {
+        title: `รายงานสายข่าวจากฐานที่มั่น (เทิร์น ${workingSession.turn})`,
+        detail: `สำนักข่าวกรองตรวจพบความเคลื่อนไหวเชื่อมโยงกับ ${factions[0]?.name || 'เครือข่ายลับ'} ณ ${
+          mapNodes.find((n) => n.id === playerNodeId)?.name || 'พื้นที่ใกล้เคียง'
+        }`,
+        sourceSystem: 'intel_bureau',
+        sourceLabel: 'สำนักข่าวกรองฐานที่มั่น',
+        reliability: basePassives.intelDiscoveryPower >= 3 ? 'verified' : 'corroborated',
+      });
+      if (intelClueRes.added) {
+        workingSession = intelClueRes.session;
+      }
+    }
+  }
+
+  workingSession = evaluateAndQueueNpcDrama(workingSession);
 
   return {
     nextSession: workingSession,
