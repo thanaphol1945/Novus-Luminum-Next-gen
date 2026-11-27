@@ -1,0 +1,429 @@
+import { TURN_STATE_DELIMITER } from './streamParser.ts';
+
+export const ALLOWED_SCENE_KEYS = new Set([
+  'isekai_plaza',
+  'hunter_rooftop',
+  'royal_palace',
+  'cyberpunk_bar',
+  'mystic_shrine',
+]);
+
+export const ALLOWED_EMOTION_KEYS = new Set([
+  'blush',
+  'warm',
+  'angry',
+  'action',
+  'shock',
+  'sad',
+  'smirk',
+  'mystery',
+  'neutral',
+]);
+
+export const VOICE_TONE_DIRECTIVES: Record<string, string> = {
+  tsundere:
+    'Tsundere (ซึนเดเระ): ปากแข็งพูดจาประชดหรือตวาดกลบเกลื่อนเวลาเขิน แต่ลึกๆ ห่วงใย ใช้คำลงท้ายอย่าง "นะ!", "ชิ!", "อย่าเข้าใจผิดล่ะ!"',
+  kuudere:
+    'Kuudere (คูลเดเระ): เยือกเย็น พูดน้อย กระชับ ตรงไปตรงมา แต่แฝงความซื่อสัตย์และความใส่ใจเงียบๆ',
+  genki:
+    'Genki (ร่าเริงสดใส): กระตือรือร้น สดใส พูดจาฉับไวมีพลังบวก ใช้อุทานตื่นเต้นและ "!"',
+  ojousama:
+    'Ojousama (คุณหนูผู้ดี): หรูหรา สง่างาม ใช้ภาษาสุภาพระดับสูงแบบชนชั้นสูงและมั่นใจในศักดิ์ศรี',
+  ara_ara:
+    'Ara Ara (พี่สาวเย้ายวน): นุ่มนวล อบอุ่นปนหยอกล้อ มีจังหวะทอดเสียงช้าๆ ลุ่มลึก ชวนใจเต้น',
+  stoic:
+    'Stoic (สุขุมเคร่งขรึม): หนักแน่น สงบนิ่ง คิดรอบคอบ พูดด้วยน้ำหนักแบบนักรบหรือผู้บัญชาการ',
+  playful:
+    'Playful (ขี้เล่นเจ้าเล่ห์): ขี้เล่น กวนประสาท ชอบหยอดมุก ยิ้มกริ่ม และพูดจาหักมุม',
+  melancholic:
+    'Melancholic (โศกเศร้าลึกลับ): อ่อนโยนแต่หม่นหมอง ทอดถอนใจ ใช้ถ้อยคำเว้นจังหวะ "..."',
+  dramatic:
+    'Dramatic (อลังการ/จูนิเบียว): พูดด้วยถ้อยคำโอ่อ่า ดราม่า มีจังหวะประกาศก้องประหนึ่งคำสาบาน',
+  neutral: 'Neutral (ธรรมชาติ): พูดจาสมจริงตามสถานการณ์ อ่านง่าย และปรับน้ำเสียงตามอารมณ์ของฉาก',
+};
+
+export function getVoiceToneDirective(rawTone: unknown): string {
+  const key = String(rawTone || 'neutral').trim().toLowerCase();
+  return VOICE_TONE_DIRECTIVES[key] || VOICE_TONE_DIRECTIVES.neutral;
+}
+
+export function buildDialogueDirectives(
+  settings: Record<string, unknown> = {},
+  matureMode = false,
+): string {
+  const proseLength =
+    settings.proseLength === 'concise'
+      ? 'เขียนกระชับฉับไว 1-2 ย่อหน้า'
+      : settings.proseLength === 'rich'
+        ? 'เขียนละเอียดมีมิติ 3-4 ย่อหน้า'
+        : 'เขียนสมดุล 2-3 ย่อหน้า';
+  const drama =
+    settings.dramaIntensity === 'grounded'
+      ? 'โทนสมจริง สุขุม มีเหตุผลรองรับ'
+      : settings.dramaIntensity === 'intense'
+        ? 'โทนเข้มข้น ดราม่าและชิงไหวชิงพริบสูง'
+        : 'โทนอนิเมะดราม่าและแอ็กชันสมดุล';
+  const directorMap: Record<string, string> = {
+    shonen: 'สไตล์โชเน็งแอ็กชัน: จังหวะต่อสู้เร้าใจ พลังมิตรภาพ และคำพูดปลุกใจ',
+    rofan: 'สไตล์โรแฟน/ราชสำนัก: ละเมียดละไมทางอารมณ์ จิตวิทยาความสัมพันธ์ และรายละเอียดสายตา/ท่าที',
+    seinen: 'สไตล์เซเน็งสมจริง: หม่นลึก กดดัน มีเลศนัยและผลลัพธ์จริงจัง',
+    balanced: 'สไตล์ Playable Anime มาตรฐาน: สมดุลทั้งแอ็กชัน อารมณ์ตัวละคร และจังหวะหักมุม',
+  };
+  const director =
+    directorMap[String(settings.narrativeDirectorStyle || 'balanced')] || directorMap.balanced;
+  const matureDirective = matureMode
+    ? '\n- โหมดผู้ใหญ่ (Adult/Seinen): ตัวละครในฉากผู้ใหญ่ต้องบรรลุนิติภาวะและยินยอมพร้อมใจ ถ่ายทอดโรแมนติกเข้มข้น ดราม่าการเมือง สายดาร์กได้เต็มอรรถรส (ห้ามผู้เยาว์/ไม่ยินยอม/ลามกโจ่งแจ้ง)'
+    : settings.contentFilter === 'sfw'
+      ? '\n- SFW Filter: รักษาเนื้อหาระดับ PG-13 หลีกเลี่ยงความรุนแรงโหดร้ายหรือเนื้อหาทางเพศ'
+      : '';
+  return `- ความยาว: ${proseLength}\n- โทน: ${drama}\n- กำกับ: ${director}\n- รูปแบบ: ใช้ *...* ครอบบรรยาย/การกระทำ และ "..." ครอบบทพูดทุกครั้ง${matureDirective}`;
+}
+
+function truncateText(val: unknown, maxLen: number): string {
+  const clean = String(val || '').replace(/\s+/g, ' ').trim();
+  if (clean.length <= maxLen) return clean;
+  return `${clean.slice(0, Math.max(0, maxLen - 1))}…`;
+}
+
+const SHARED_STATE_JSON_SCHEMA = `{
+  "emotion": "blush|warm|angry|action|shock|sad|smirk|mystery|neutral",
+  "protagonistEmotion": "blush|warm|angry|action|shock|sad|smirk|mystery|neutral",
+  "npcEmotions": {},
+  "mood": "อารมณ์ 1-3 คำ",
+  "tension": 35,
+  "sfxCallout": "เสียงเอฟเฟกต์มังงะสั้นๆ",
+  "regenerationSource": null,
+  "affinityDelta": 2,
+  "relationshipNote": "",
+  "protagonistUpdate": null,
+  "protagonistTraitShifts": [],
+  "statMasteryGains": [],
+  "sceneKey": null,
+  "location": "สถานที่ปัจจุบัน",
+  "objective": "เป้าหมายปัจจุบัน",
+  "worldMeterDeltas": {},
+  "trackerDeltas": {},
+  "newTrackers": [],
+  "skillMasteryGains": [],
+  "economyDeltas": null,
+  "politicsDeltas": null,
+  "newSubLocations": [],
+  "achievementUnlocked": null,
+  "dungeonMindTrigger": null,
+  "systemTitleUnlocked": null,
+  "rpgDelta": { "hpDelta": 0, "mpDelta": 0, "xpDelta": 15, "goldDelta": 0, "statGains": {}, "newSkill": null, "questUpdates": [] },
+  "newItems": [],
+  "removedItems": [],
+  "newCharacters": [],
+  "npcKnowledgeReveals": [],
+  "discoveredRaces": [],
+  "newMemory": "",
+  "newLore": null,
+  "mapNode": null,
+  "suggestedActions": [
+    { "emoji": "🔥", "emotionTag": "ดุดัน · พร้อมปะทะ", "emotionTone": "action", "text": "*การกระทำ* \\"คำพูด\\"", "linkedStat": "str" },
+    { "emoji": "🔍", "emotionTag": "สุขุม · วิเคราะห์", "emotionTone": "mystery", "text": "*การกระทำ* \\"คำพูด\\"", "linkedStat": "int" },
+    { "emoji": "💬", "emotionTag": "อ่อนโยน · เปิดใจ", "emotionTone": "warm", "text": "*การกระทำ* \\"คำพูด\\"", "linkedStat": "cha" }
+  ]
+}`;
+
+export interface TurnPromptContext {
+  session: Record<string, unknown>;
+  userInput: string;
+  settings: Record<string, unknown>;
+  turnNumber: number;
+  jsonSystemInstruction: string;
+  jsonPrompt: string;
+  streamSystemInstruction: string;
+  streamPrompt: string;
+}
+
+export function buildTurnPromptContext(body: Record<string, unknown>): TurnPromptContext {
+  const session = (body.session || {}) as Record<string, unknown>;
+  const userInput = String(body.userInput || '').trim().slice(0, 2000);
+  const mode = body.mode === 'ooc' ? 'ooc' : 'ic';
+  const rerollPrevious = String(body.rerollPrevious || '').trim().slice(0, 500);
+  const settings = (body.settings || {}) as Record<string, unknown>;
+
+  const world = (session.world || {}) as Record<string, unknown>;
+  const pro = (world.protagonist || {}) as Record<string, unknown>;
+  const cast = Array.isArray(session.cast) ? (session.cast as Array<Record<string, unknown>>) : [];
+  const lorebook = Array.isArray(session.lorebook)
+    ? (session.lorebook as Array<Record<string, unknown>>)
+    : [];
+  const rpg = (session.rpg || {}) as Record<string, unknown>;
+  const messages = Array.isArray(session.messages)
+    ? (session.messages as Array<Record<string, unknown>>)
+    : [];
+  const memories = Array.isArray(session.memories) ? (session.memories as string[]) : [];
+  const memoryAnchors = Array.isArray(session.memoryAnchors)
+    ? (session.memoryAnchors as Array<Record<string, unknown>>)
+    : [];
+  const worldMeters = Array.isArray(session.worldMeters)
+    ? (session.worldMeters as Array<Record<string, unknown>>)
+    : [];
+  const episodeArchive = Array.isArray(session.episodeArchive)
+    ? (session.episodeArchive as Array<Record<string, unknown>>)
+    : [];
+  const mapState = (session.map || {}) as Record<string, unknown>;
+  const mapNodes = Array.isArray(mapState.nodes)
+    ? (mapState.nodes as Array<Record<string, unknown>>)
+    : [];
+  const matureMode = Boolean(session.matureMode || world.isMature);
+  const dungeonMindEnabled = Boolean(settings.dungeonMindEnabled);
+
+  const castSummary =
+    cast.length > 0
+      ? cast
+          .slice(0, 6)
+          .map((c) => {
+            const notes = Array.isArray(c.trustNotes)
+              ? (c.trustNotes as string[]).slice(-3).join('; ')
+              : '';
+            const toneKey = String(c.voiceTone || 'neutral');
+            const kp = c.knowledgeProfile as Record<string, unknown> | undefined;
+            const rawKnownFields = Array.isArray(c.knownFields)
+              ? c.knownFields
+              : Array.isArray(kp?.knownFields)
+                ? kp.knownFields
+                : null;
+            const knownFields = rawKnownFields
+              ? (rawKnownFields as string[]).join(',')
+              : 'name,appearance';
+            const secretText = c.secret ? ` | ลับ:${truncateText(c.secret, 80)}` : '';
+            return `- ${c.name} (${c.gender || 'ไม่ระบุ'}|${c.raceName || 'Human'}|${truncateText(c.role, 45)}${c.stance ? `|${c.stance}` : ''}) | Voice:${toneKey} | Emotion:${c.currentEmotion || 'neutral'}(${c.mood}) | Aff:${c.affinity ?? 35}/100(${c.relationshipTier || 'เริ่มสังเกต'}) | รู้แล้ว:[${knownFields}]${secretText}${notes ? ` | จำ:${truncateText(notes, 90)}` : ''}`;
+          })
+          .join('\n')
+      : '(ฉายเดี่ยว — สร้าง NPC ใหม่ใน newCharacters พร้อม hidden profile + initialKnownFields:["name","appearance"] ได้เมื่อพบตัวละครใหม่)';
+
+  const racesList = Array.isArray(session.races)
+    ? (session.races as Array<Record<string, unknown>>)
+    : [];
+  const racesSummary =
+    racesList.length > 0
+      ? racesList
+          .slice(0, 12)
+          .map((r) => `${r.name}(${r.discoverySource || 'innate'})`)
+          .join(', ')
+      : 'Human (มนุษย์)';
+
+  const loreSummary =
+    lorebook.length > 0
+      ? lorebook
+          .slice(-6)
+          .map((l) => `- ${l.title}: ${truncateText(l.detail, 110)}`)
+          .join('\n')
+      : '(ไม่มี)';
+
+  const metersSummary =
+    worldMeters.length > 0
+      ? worldMeters.map((m) => `- ${m.id} (${m.label}): ${m.value}/${m.max}`).join('\n')
+      : '(ไม่มี)';
+
+  const anchorSummary =
+    memoryAnchors.length > 0
+      ? memoryAnchors
+          .slice(0, 4)
+          .map((a) => `- [${a.arcEpisode}] ${truncateText(a.summary, 140)}`)
+          .join('\n')
+      : '(ไม่มี)';
+
+  const episodeArchiveSummary =
+    episodeArchive.length > 0
+      ? episodeArchive
+          .slice(0, 3)
+          .map((ep) => {
+            const bullets = Array.isArray(ep.recapBullets)
+              ? (ep.recapBullets as string[]).slice(0, 2).join('; ')
+              : '';
+            return `- [ARC ${ep.arcNumber} EP.${ep.episodeNumber}] ${ep.title}: ${truncateText(bullets, 120)}`;
+          })
+          .join('\n')
+      : '(ไม่มี)';
+
+  const currentNode = mapNodes.find((n) => n.id === mapState.currentNodeId) || mapNodes[0];
+  const currentRealm = (session.currentRealm || null) as Record<string, unknown> | null;
+  const currentSub = (session.currentSubLocation || null) as Record<string, unknown> | null;
+  const mapSummary =
+    mapNodes.length > 0
+      ? `อาณาจักร:${currentRealm?.name || 'หลัก'} | จุดนี้:${currentNode?.name || session.location}${currentSub ? `→${currentSub.name}` : ''} | รู้จัก:${mapNodes
+          .slice(-8)
+          .map((n) => `${n.name}[${n.type}${n.isCleared ? ',✓' : ''}]`)
+          .join(', ')}`
+      : '(ยังไม่มีแผนที่)';
+
+  const economy = (session.economy || null) as Record<string, unknown> | null;
+  const politics = (session.politics || null) as Record<string, unknown> | null;
+  const economySummary = economy
+    ? `เงิน:${economy.wallet} ${economy.currencyName || 'G'}(สุทธิ:${economy.netWorth}) | ภาษี:${economy.taxRatePercent}% | สินค้า:${
+        Array.isArray(economy.commodities)
+          ? (economy.commodities as Array<Record<string, unknown>>)
+              .slice(0, 3)
+              .map((c) => `${c.name}:${c.currentPrice}(${c.playerQty})`)
+              .join(', ')
+          : '-'
+      }`
+    : 'ปกติ';
+
+  const politicsSummary = politics
+    ? `${
+        Array.isArray(politics.factions)
+          ? (politics.factions as Array<Record<string, unknown>>)
+              .slice(0, 4)
+              .map((f) => `${f.name}[พลัง:${f.powerShare}%,ยืน:${f.playerStanding},${f.diplomaticStatus}]`)
+              .join(' | ')
+          : 'สมดุล'
+      }${
+        Array.isArray(politics.activeEdicts) && politics.activeEdicts.length > 0
+          ? ` | กฎ:${(politics.activeEdicts as Array<Record<string, unknown>>)
+              .slice(0, 3)
+              .map((e) => e.title)
+              .join(', ')}`
+          : ''
+      }`
+    : 'สมดุล';
+
+  const stats = (rpg.stats || {}) as Record<string, unknown>;
+  const statMastery = (rpg.statMastery || {}) as Record<string, Record<string, unknown>>;
+  const maxInvSlots = Number(rpg.maxInventorySlots) || 6;
+  const currentItemsCount = Array.isArray(session.items) ? session.items.length : 0;
+  const skills = Array.isArray(rpg.skills) ? (rpg.skills as Array<Record<string, unknown>>) : [];
+  const quests = Array.isArray(rpg.quests) ? (rpg.quests as Array<Record<string, unknown>>) : [];
+  const activeQuests = quests.filter((q) => q.status === 'active').slice(0, 6);
+  const completedCount = quests.filter((q) => q.status === 'completed').length;
+
+  const masteryLine = (['str', 'agi', 'int', 'cha', 'lck'] as const)
+    .map((k) => `${k.toUpperCase()}:${stats[k] || 10}(${statMastery[k]?.progress || 0}%)`)
+    .join(' ');
+
+  const rpgSummary = `LV.${rpg.level || 1}(XP ${rpg.xp || 0}/${rpg.xpToNext || 100}) HP:${rpg.hp || 100}/${rpg.maxHp || 100} MP:${rpg.mp || 60}/${rpg.maxMp || 60} กระเป๋า:${currentItemsCount}/${maxInvSlots}(${rpg.equippedBagName || 'เริ่มต้น'}) | ${masteryLine}
+สกิล: ${skills.slice(0, 6).map((s) => `${s.name}[${s.evolutionStage || s.tier || 'Basic'}·Lv.${s.masteryLevel || 1}](${s.mpCost}MP)`).join(', ') || 'ไม่มี'}
+เควสที่ทำ: ${activeQuests.map((q) => `${q.title}[${q.category || 'personal'}·${q.progressPercent ?? 0}%]`).join(', ') || 'ไม่มี'}${completedCount > 0 ? ` (สำเร็จแล้ว ${completedCount} เควส)` : ''}`;
+
+  const proProfile = (pro.personalityProfile || null) as Record<string, unknown> | null;
+  const proTraitsList = Array.isArray(proProfile?.traits)
+    ? (proProfile.traits as Array<Record<string, unknown>>)
+        .slice(0, 5)
+        .map((t) => `${t.label}(${t.intensity}%)`)
+        .join(', ')
+    : '';
+  const rawTendencies = (proProfile?.tendencies || null) as Record<string, number> | null;
+  const tendencyLine = rawTendencies
+    ? Object.entries(rawTendencies)
+        .filter(([, v]) => typeof v === 'number' && v > 0)
+        .sort((a, b) => b[1] - a[1])
+        .slice(0, 3)
+        .map(([k, v]) => `${k}:${v}`)
+        .join(', ')
+    : '';
+
+  const baseDirectorContext = `คุณคือผู้กำกับอนิเมะ RPG ของ "Novus Luminum"
+โลก: ${world.title} (${world.genre || ''}) | กฎ: ${truncateText(world.worldRules || 'สมเหตุสมผล', 180)} | ขอบเขต: ${truncateText(world.worldBoundaries || world.worldRules || '', 180)} | พลัง: ${truncateText(world.powerSystem || '', 140)}
+เผ่าพันธุ์ที่รู้จัก: ${racesSummary}
+ฉาก: ${session.location} | ${mapSummary} | ARC ${session.arcNumber || 1} EP.${session.episodeNumber || 1} (T.${session.turnsInEpisode || 1})
+เป้าหมาย: ${session.objective}
+ไอเทม(${currentItemsCount}/${maxInvSlots}): ${Array.isArray(session.items) && session.items.length ? (session.items as string[]).join(', ') : 'ไม่มี'}
+เศรษฐกิจ: ${economySummary} | การเมือง: ${politicsSummary}
+ตัวติดตามโลก:
+${metersSummary}
+RPG:
+${rpgSummary}
+ตัวเอก: ${pro.name} (${pro.gender || 'ไม่ระบุ'}|${pro.raceName || 'Human'}) | อารมณ์:${session.protagonistEmotion || 'neutral'} | บทบาท:${pro.role} | นิสัย:${proTraitsList || pro.persona || 'รอการก่อตัว'}${tendencyLine ? ` [${tendencyLine}]` : ''} | Voice:${String(pro.voiceTone || 'neutral')}
+ตัวละคร:
+${castSummary}
+ความจำระยะยาว: EP Archive: ${episodeArchiveSummary} | Anchors: ${anchorSummary}
+ไทม์ไลน์ล่าสุด: ${memories.slice(-12).map((m) => truncateText(m, 90)).join(' / ') || 'เริ่มต้น'}
+Lore: ${loreSummary}
+
+กติกา:
+${buildDialogueDirectives(settings, matureMode)}
+- Open-End ต่อเนื่อง ห้ามตัดจบเรื่อง
+- ฟื้นฟู HP/MP (regenerationSource): ห้ามเพิ่ม hpDelta/mpDelta ฟรี เว้นแต่ผู้เล่นสั่งพัก/นอน/สมาธิ/ใช้น้ำยา/เวทย์ในแชท พร้อมระบุ regenerationSource
+- พัฒนา Stat หลังใช้งาน: ส่ง statMasteryGains ([{stat,amount:5-35,reason}]) + xpDelta (10-45) เมื่อใช้พลัง/ทักษะ
+- นิสัยตัวเอก Dynamic: ส่ง protagonistTraitShifts ([{label,description,delta:10-25,tendency:"bold|cautious|empathetic|cunning|curious",reason}]) เมื่อเห็นบุคลิกชัด
+- NPC ใหม่: ส่ง newCharacters พร้อม hidden profile ครบ (raceName,stats,skills,personalityTraits,backstory,secret,initialEmotion,stance,voiceTone) และ initialKnownFields:["name","appearance"] แล้วเปิดเผยเพิ่มผ่าน npcKnowledgeReveals ตามความสัมพันธ์/บทสนทนา
+- เผ่าพันธุ์ (discoveredRaces): เมื่อได้ยินเรื่อง อ่านตำรา หรือพบเจอ ให้ส่งพร้อม discoverySource:"heard_rumor"|"read_book"|"encounter"|"lore_study"
+- เควส (rpgDelta.questUpdates): category "personal"|"npc_request"|"world_event", description, giverNpcName, addMilestones, completeMilestones, rewardSummary, updateNote, status
+- อารมณ์ต่อเนื่อง: ระบุ protagonistEmotion และ npcEmotions:{ชื่อNPC:emotion} (blush|warm|angry|action|shock|sad|smirk|mystery|neutral)
+- ระวังกระเป๋า (${currentItemsCount}/${maxInvSlots}) | ส่ง suggestedActions 3 ข้อเสมอ
+${dungeonMindEnabled ? '- Dungeon Mind เปิดอยู่: ส่ง dungeonMindTrigger:{stat,dc:10-16,reason} เมื่อการกระทำเสี่ยง' : ''}`;
+
+  const recentHistory = messages
+    .slice(-10)
+    .map((m, idx, arr) => {
+      const limit = idx >= arr.length - 2 ? 900 : 380;
+      const prefix = m.sender === 'player' ? `[ผู้เล่น${m.mode === 'ooc' ? ' OOC' : ''}]:` : '[เรื่องราว]:';
+      return `${prefix} ${truncateText(m.text, limit)}`;
+    })
+    .join('\n\n');
+
+  const rerollInstruction = rerollPrevious
+    ? `\nคำสั่งพิเศษ (REROLL): สร้างผลลัพธ์ใหม่ที่ต่างจากเดิมอย่างชัดเจน ห้ามซ้ำกับ: "${rerollPrevious}"`
+    : '';
+
+  const turnNumber = (Number(session.turn) || 1) + 1;
+  const basePrompt = `เหตุการณ์ล่าสุด:\n${recentHistory}\n\nการกระทำของผู้เล่น (${mode.toUpperCase()}):\n${userInput}${rerollInstruction}`;
+
+  return {
+    session,
+    userInput,
+    settings,
+    turnNumber,
+    jsonSystemInstruction: `${baseDirectorContext}\n- ตอบเป็น JSON Object เท่านั้น (ต้องมี "narration" ภาษาไทย + ฟิลด์สถานะตามสคีมาด้านล่าง):\n${SHARED_STATE_JSON_SCHEMA}`,
+    jsonPrompt: `${basePrompt}\n\nจงสานต่อตอนที่ ${turnNumber} เป็น JSON เท่านั้น:`,
+    streamSystemInstruction: `${baseDirectorContext}
+- รูปแบบสตรีม (ปฏิบัติตามเคร่งครัด):
+  1. เขียนบทบรรยายและบทสนทนาภาษาไทยทันที (ห้ามใส่ JSON หรือ Markdown code block ในส่วนบรรยาย)
+  2. จบแล้วขึ้นบรรทัดใหม่ พิมพ์ตัวคั่นนี้ตรงทุกตัวอักษร: ${TURN_STATE_DELIMITER}
+  3. ต่อท้ายด้วย JSON Object สถานะเกมบรรทัดเดียวตามสคีมานี้ (ไม่ต้องใส่ narration ซ้ำ):
+${SHARED_STATE_JSON_SCHEMA}`,
+    streamPrompt: `${basePrompt}\n\nจงสานต่อตอนที่ ${turnNumber} เริ่มด้วยบทบรรยายไทยทันที แล้วปิดท้ายด้วย ${TURN_STATE_DELIMITER} ตามด้วย JSON สถานะ:`,
+  };
+}
+
+function toSafeInt(val: unknown, fallback: number): number {
+  if (typeof val === 'number' && Number.isFinite(val)) return Math.round(val);
+  if (typeof val === 'string' && val.trim() !== '') {
+    const n = Number(val);
+    if (Number.isFinite(n)) return Math.round(n);
+  }
+  return fallback;
+}
+
+export function sanitizeServerTurnResult(
+  parsed: Record<string, unknown>,
+  engineLabel: string,
+  fallbackTension = 35,
+): Record<string, unknown> {
+  const out: Record<string, unknown> = { ...parsed };
+  out.narration = String(parsed.narration || '').trim();
+
+  const emoRaw = String(parsed.emotion || '').toLowerCase();
+  out.emotion = ALLOWED_EMOTION_KEYS.has(emoRaw) ? emoRaw : 'neutral';
+
+  if (parsed.protagonistEmotion !== undefined) {
+    const proEmo = String(parsed.protagonistEmotion || '').toLowerCase();
+    out.protagonistEmotion = ALLOWED_EMOTION_KEYS.has(proEmo) ? proEmo : out.emotion;
+  }
+
+  if (parsed.sceneKey && !ALLOWED_SCENE_KEYS.has(String(parsed.sceneKey))) {
+    out.sceneKey = null;
+  }
+
+  out.tension = Math.max(0, Math.min(100, toSafeInt(parsed.tension, fallbackTension)));
+  out.affinityDelta = Math.max(-15, Math.min(15, toSafeInt(parsed.affinityDelta, 0)));
+
+  if (parsed.rpgDelta && typeof parsed.rpgDelta === 'object') {
+    const rawDelta = parsed.rpgDelta as Record<string, unknown>;
+    out.rpgDelta = {
+      ...rawDelta,
+      hpDelta: toSafeInt(rawDelta.hpDelta, 0),
+      mpDelta: toSafeInt(rawDelta.mpDelta, 0),
+      xpDelta: Math.max(0, toSafeInt(rawDelta.xpDelta, 0)),
+      goldDelta: toSafeInt(rawDelta.goldDelta, 0),
+    };
+  }
+
+  out.engineLabel = engineLabel;
+  return out;
+}
