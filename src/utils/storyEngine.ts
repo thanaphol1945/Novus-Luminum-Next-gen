@@ -18,6 +18,16 @@ import {
   normalizeVoiceToneId,
   resolveCharacterAnimePortrait,
 } from './voiceTone';
+import { normalizeAdultProfile } from './adultContent';
+import {
+  buildCrossPowerSummary,
+  buildStarterSkillsFromWorld,
+} from './genrePowerEncyclopedia';
+import {
+  buildInitialHaremState,
+  inferArchetypeFromVoiceAndTraits,
+  normalizeHaremConfig,
+} from './haremEngine';
 import {
   BAG_TIER_CATALOG,
   DEFAULT_INVENTORY_SLOTS,
@@ -338,6 +348,41 @@ export function buildInitialRpgState(world: WorldConfig): RpgState {
   const genre = (world.genre || '').toLowerCase();
   const isAction = /(action|hunter|cyberpunk|isekai)/.test(genre);
   const isIntrigue = /(political|mystery|romance)/.test(genre);
+  const powerTags = Array.isArray(world.powerTags) ? world.powerTags : [];
+  const powerSummary = buildCrossPowerSummary(powerTags);
+  const powerStarterSkills = buildStarterSkillsFromWorld(world);
+
+  const baseStats = {
+    str: (isAction ? 12 : 8) + (powerSummary.statBonuses.str || 0),
+    agi: (isAction ? 11 : 10) + (powerSummary.statBonuses.agi || 0),
+    int: (isIntrigue ? 13 : 10) + (powerSummary.statBonuses.int || 0),
+    cha: (isIntrigue ? 12 : 9) + (powerSummary.statBonuses.cha || 0),
+    lck: 10 + (powerSummary.statBonuses.lck || 0),
+  };
+
+  const baseSkills = [
+    normalizeSkill({
+      id: 'skill-sense',
+      name: 'วิเคราะห์สถานการณ์',
+      mpCost: 8,
+      description: 'อ่านเจตนา จุดอ่อน และเบาะแสที่ซ่อนอยู่ในฉาก',
+    }),
+    normalizeSkill({
+      id: 'skill-burst',
+      name: isIntrigue ? 'วาจาพลิกเกม' : 'เร่งปฏิกิริยาฉับพลัน',
+      mpCost: 15,
+      description: isIntrigue
+        ? 'โต้กลับด้วยตรรกะและแรงกดดันทางจิตวิทยา'
+        : 'ปลดปล่อยพลังประจำตัวในเสี้ยววินาทีเพื่อชิงความได้เปรียบ',
+    }),
+  ];
+
+  const mergedSkills = [...baseSkills];
+  for (const pSkill of powerStarterSkills) {
+    if (!mergedSkills.some((s) => s.name.toLowerCase() === pSkill.name.toLowerCase())) {
+      mergedSkills.push(normalizeSkill(pSkill));
+    }
+  }
 
   return {
     level: 1,
@@ -345,37 +390,16 @@ export function buildInitialRpgState(world: WorldConfig): RpgState {
     xpToNext: 100,
     hp: 100,
     maxHp: 100,
-    mp: 60,
-    maxMp: 60,
+    mp: 60 + powerStarterSkills.length * 10,
+    maxMp: 60 + powerStarterSkills.length * 10,
     gold: 25,
     unspentPoints: 0,
-    stats: {
-      str: isAction ? 12 : 8,
-      agi: isAction ? 11 : 10,
-      int: isIntrigue ? 13 : 10,
-      cha: isIntrigue ? 12 : 9,
-      lck: 10,
-    },
+    stats: baseStats,
     statMastery: createDefaultStatMastery(),
     maxInventorySlots: DEFAULT_INVENTORY_SLOTS,
     equippedBagId: BAG_TIER_CATALOG[0].id,
     equippedBagName: BAG_TIER_CATALOG[0].name,
-    skills: [
-      normalizeSkill({
-        id: 'skill-sense',
-        name: 'วิเคราะห์สถานการณ์',
-        mpCost: 8,
-        description: 'อ่านเจตนา จุดอ่อน และเบาะแสที่ซ่อนอยู่ในฉาก',
-      }),
-      normalizeSkill({
-        id: 'skill-burst',
-        name: isIntrigue ? 'วาจาพลิกเกม' : 'เร่งปฏิกิริยาฉับพลัน',
-        mpCost: 15,
-        description: isIntrigue
-          ? 'โต้กลับด้วยตรรกะและแรงกดดันทางจิตวิทยา'
-          : 'ปลดปล่อยพลังประจำตัวในเสี้ยววินาทีเพื่อชิงความได้เปรียบ',
-      }),
-    ],
+    skills: mergedSkills,
     quests: [
       normalizeQuestEntry(
         {
@@ -422,6 +446,13 @@ export function createSnapshot(session: SessionState, messageIndex: number): Tur
     sceneKey: session.sceneKey,
     sceneCgUrl: session.sceneCgUrl,
     matureMode: Boolean(session.matureMode),
+    adultProfile: session.adultProfile ? { ...session.adultProfile } : undefined,
+    harem: session.harem
+      ? {
+          ...session.harem,
+        }
+      : undefined,
+    activeSpotlightCastId: session.activeSpotlightCastId,
     protagonist: { ...session.world.protagonist },
     protagonistEmotion: session.protagonistEmotion || session.world.protagonist.currentEmotion || 'neutral',
     items: [...session.items],
@@ -518,8 +549,13 @@ export function createInitialSession(world: WorldConfig): SessionState {
       : buildDefaultWorldMeters(world.genre).map((m) => ({ ...m, category: 'world' as const, lastDelta: 0 }));
 
   const initialPersonality = buildDefaultPersonalityProfile(world.protagonist?.persona);
+  const normalizedHaremCfg = normalizeHaremConfig(
+    world.haremConfig,
+    Boolean(world.haremConfig?.enabled),
+  );
   const normalizedWorld: WorldConfig = {
     ...world,
+    haremConfig: normalizedHaremCfg,
     protagonist: {
       ...world.protagonist,
       raceId: world.protagonist?.raceId || 'race-human',
@@ -536,6 +572,7 @@ export function createInitialSession(world: WorldConfig): SessionState {
         ? world.endingDefinitions
         : buildDefaultEndings(world.title, comp?.name),
   };
+  const haremState = buildInitialHaremState(normalizedWorld);
 
   const initialRpg = buildInitialRpgState(normalizedWorld);
   const initialRaces = buildInitialRaces(normalizedWorld);
@@ -664,15 +701,27 @@ export function createInitialSession(world: WorldConfig): SessionState {
     : [];
 
   const initialCast = initializeNpcToNpcRelationships(
-    rawInitialCast.map((member) =>
-      enrichCastMember(member, {
+    rawInitialCast.map((member) => {
+      const enriched = enrichCastMember(member, {
         mapNodes: nodes,
         factions: politics.factions,
         currentNodeId: 'node-start',
         timeOfDay: initialClock.timeOfDay,
         worldTimeLabel,
-      }),
-    ),
+      });
+      if (haremState.enabled && enriched.gender !== 'ชาย') {
+        const inferredArchetype =
+          enriched.haremArchetype ||
+          inferArchetypeFromVoiceAndTraits(enriched.voiceTone, enriched.personalityTraits);
+        return {
+          ...enriched,
+          haremStatus: enriched.haremStatus || 'candidate',
+          haremArchetype: inferredArchetype,
+          jealousy: typeof enriched.jealousy === 'number' ? enriched.jealousy : 0,
+        };
+      }
+      return enriched;
+    }),
   );
 
   const fallbackSuggestions: SuggestedActionItem[] = [
@@ -730,7 +779,14 @@ export function createInitialSession(world: WorldConfig): SessionState {
     tension: 25,
     protagonistEmotion: initialEmotion,
     sceneKey: initialSceneKey,
-    matureMode: Boolean(normalizedWorld.isMature),
+    matureMode: Boolean(normalizedWorld.isMature || normalizedWorld.adultProfile?.enabled),
+    adultProfile: normalizeAdultProfile(
+      normalizedWorld.adultProfile,
+      Boolean(normalizedWorld.isMature),
+    ),
+    harem: haremState,
+    activeSpotlightCastId: initialCast[0]?.id,
+    storytellerPendingSetup: Boolean(normalizedWorld.isStorytellerBlank),
     items: [...(normalizedWorld.initialItems || [])].slice(0, DEFAULT_INVENTORY_SLOTS),
     cast: initialCast,
     races: initialRaces,
@@ -755,6 +811,18 @@ export function createInitialSession(world: WorldConfig): SessionState {
         detail: normalizedWorld.powerSystem || 'พัฒนาตามการกระทำของผู้เล่น',
         createdAt: 'ARC 1 · EP.1',
       },
+      ...(normalizedWorld.universePrompt || normalizedWorld.outerWorldConcept
+        ? [
+            {
+              id: 'lore-universe-cosmos',
+              title: 'อัตลักษณ์จักรวาล & นอกโลก',
+              detail: [normalizedWorld.universePrompt, normalizedWorld.outerWorldConcept]
+                .filter(Boolean)
+                .join(' · นอกโลก: '),
+              createdAt: 'ARC 1 · EP.1',
+            },
+          ]
+        : []),
     ],
     rpg: initialRpg,
     map: {

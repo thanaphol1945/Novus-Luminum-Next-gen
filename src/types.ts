@@ -55,6 +55,80 @@ export type NarrativeDirectorStyle = 'balanced' | 'shonen' | 'rofan' | 'seinen';
 
 export type ContentFilterMode = 'all' | 'sfw';
 
+export type WorldScale = 'local' | 'kingdom' | 'planetary' | 'cosmic' | 'multiverse';
+
+export type AdultToneAxis = 'violence' | 'oppression' | 'sensual' | 'psychological';
+
+export interface AdultContentProfile {
+  enabled: boolean;
+  violence: boolean;
+  oppression: boolean;
+  sensual: boolean;
+  psychological: boolean;
+  intensity: 'balanced' | 'intense' | 'extreme';
+}
+
+export type GenreCategoryId =
+  | 'isekai'
+  | 'dark'
+  | 'action'
+  | 'scifi'
+  | 'romance'
+  | 'mystery';
+
+export type PowerCategoryId =
+  | 'arcana'
+  | 'murim'
+  | 'anime'
+  | 'system'
+  | 'occult'
+  | 'scifi';
+
+export type HaremTone = 'romantic' | 'dramatic' | 'adult';
+
+export type HaremStatus = 'none' | 'candidate' | 'member' | 'devoted' | 'soulbound';
+
+export type HeroineArchetypeId =
+  | 'tsundere'
+  | 'kuudere'
+  | 'ara_ara'
+  | 'ojousama'
+  | 'genki'
+  | 'stoic_knight'
+  | 'playful_fox'
+  | 'melancholic'
+  | 'devoted_yandere'
+  | 'sweet_healer';
+
+export interface HaremConfig {
+  enabled: boolean;
+  progressionMode: 'organic_solo' | 'organic_duo';
+  castPreference: 'male_pro_multi_heroine' | 'open_custom';
+  tone: HaremTone;
+}
+
+export interface HaremState {
+  enabled: boolean;
+  tone: HaremTone;
+  harmony: number;
+  recentJealousyNote?: string;
+}
+
+export interface StorytellerGenesisInput {
+  promptText: string;
+  genres: string[];
+  worldScale: WorldScale;
+  outerWorldConcept: string;
+  powerSystems: string[];
+  adultProfile: AdultContentProfile;
+  protagonistName?: string;
+  protagonistGender?: GenderOption;
+  companionMode: 'auto' | 'solo' | 'companion';
+  companionNote?: string;
+  haremEnabled?: boolean;
+  haremTone?: HaremTone;
+}
+
 export type SceneVisualKey =
   | 'isekai_plaza'
   | 'hunter_rooftop'
@@ -66,7 +140,7 @@ export type ProseLength = 'concise' | 'balanced' | 'rich';
 
 export type ThemeMode = 'luminum' | 'emerald' | 'gold';
 
-export type FreeAiMode = 'auto' | 'gemini' | 'offline';
+export type FreeAiMode = 'auto' | 'gemini';
 
 export type AiThinkingDepth = 'fast' | 'balanced' | 'deep';
 
@@ -298,11 +372,21 @@ export interface WorldConfig {
   coverKey?: SceneVisualKey;
   isCustom?: boolean;
   isSandbox?: boolean;
+  isStorytellerBlank?: boolean;
   isMature?: boolean;
   hasCompanion?: boolean;
   accentHex?: string;
   genre: string;
   toneTags?: string[];
+  worldScale?: WorldScale;
+  outerWorldConcept?: string;
+  universePrompt?: string;
+  powerTags?: string[];
+  unboundCreativity?: boolean;
+  startingLocationPool?: string[];
+  openingHookPool?: string[];
+  adultProfile?: AdultContentProfile;
+  haremConfig?: HaremConfig;
   worldRules: string;
   worldBoundaries: string;
   powerSystem: string;
@@ -485,6 +569,10 @@ export interface CastMember {
   npcRelationships?: Record<string, NpcToNpcRelation>;
   characterMemories?: CharacterMemoryEntry[];
   knowledgeFacts?: CharacterKnowledgeFact[];
+  haremStatus?: HaremStatus;
+  haremArchetype?: HeroineArchetypeId;
+  jealousy?: number;
+  haremJoinedTurn?: number;
 }
 
 export type WorldEventCategory =
@@ -576,6 +664,10 @@ export interface RpgSkill {
   evolutionRequirement?: SkillEvolutionRequirement;
   evolvedName?: string;
   catalystUnlocked?: boolean;
+  powerOrigin?: string;
+  powerCategory?: PowerCategoryId;
+  synergyDomains?: PowerCategoryId[];
+  isCrossDiscipline?: boolean;
 }
 
 export interface SystemTitle {
@@ -842,6 +934,7 @@ export interface TurnSnapshot {
   sceneKey: SceneVisualKey;
   sceneCgUrl?: string;
   matureMode?: boolean;
+  adultProfile?: AdultContentProfile;
   protagonist?: ProtagonistConfig;
   protagonistEmotion?: EmotionKey;
   items: string[];
@@ -861,6 +954,8 @@ export interface TurnSnapshot {
   worldEventLedger?: WorldEventLedgerEntry[];
   consequenceFlags?: ConsequenceFlag[];
   storyBranches?: StoryBranchRecord[];
+  harem?: HaremState;
+  activeSpotlightCastId?: string;
   suggestedActions: SuggestedActionItem[];
 }
 
@@ -900,6 +995,8 @@ export interface SessionState {
   sceneKey: SceneVisualKey;
   sceneCgUrl?: string;
   matureMode?: boolean;
+  adultProfile?: AdultContentProfile;
+  storytellerPendingSetup?: boolean;
   items: string[];
   cast: CastMember[];
   races?: RaceEntry[];
@@ -921,6 +1018,8 @@ export interface SessionState {
   worldEventLedger?: WorldEventLedgerEntry[];
   consequenceFlags?: ConsequenceFlag[];
   storyBranches?: StoryBranchRecord[];
+  harem?: HaremState;
+  activeSpotlightCastId?: string;
   characterChats?: Record<string, CharacterChatMessage[]>;
 }
 
@@ -944,6 +1043,7 @@ export interface PlayHistoryItem {
   lastPlayedAt: string;
   createdAt: string;
   matureMode?: boolean;
+  adultProfile?: AdultContentProfile;
   session: SessionState;
 }
 
@@ -1046,7 +1146,15 @@ export interface TurnResult {
     xpDelta?: number;
     goldDelta?: number;
     statGains?: Partial<RpgStats>;
-    newSkill?: { name: string; mpCost: number; description: string } | null;
+    newSkill?: {
+      name: string;
+      mpCost: number;
+      description: string;
+      powerOrigin?: string;
+      powerCategory?: PowerCategoryId;
+      synergyDomains?: PowerCategoryId[];
+      isCrossDiscipline?: boolean;
+    } | null;
     questUpdates?: TurnQuestUpdateInput[];
   };
   worldMeterDeltas?: Record<string, number>;
@@ -1148,7 +1256,25 @@ export interface TurnResult {
     backstory?: string;
     initialEmotion?: EmotionKey;
     initialKnownFields?: NpcKnowledgeField[];
+    isHeroine?: boolean;
+    heroineArchetype?: HeroineArchetypeId;
   }>;
+  npcRelationshipUpdates?: Array<{
+    characterName: string;
+    affinityDelta?: number;
+    romanticDelta?: number;
+    jealousyDelta?: number;
+    trustDelta?: number;
+    haremJoin?: boolean;
+    note?: string;
+  }>;
+  haremEvent?: {
+    title: string;
+    summary: string;
+    participants?: string[];
+    harmonyDelta?: number;
+    moodTag?: string;
+  } | null;
   npcKnowledgeReveals?: Array<{
     characterName: string;
     unlockFields?: NpcKnowledgeField[];

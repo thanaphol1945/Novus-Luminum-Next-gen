@@ -52,10 +52,10 @@ test('Gemini Free Tier quota cooldown activates and expires cleanly on 429 error
 test('resolveFreeAiMode migrates legacy modes and enforces zero-cost free-tier models across companies', () => {
   assert.equal(resolveFreeAiMode('auto'), 'auto');
   assert.equal(resolveFreeAiMode('gemini'), 'gemini');
-  assert.equal(resolveFreeAiMode('offline'), 'offline');
+  assert.equal(resolveFreeAiMode('offline'), 'auto');
   assert.equal(resolveFreeAiMode('hybrid'), 'auto');
   assert.equal(resolveFreeAiMode('multi'), 'auto');
-  assert.equal(resolveFreeAiMode('community'), 'offline');
+  assert.equal(resolveFreeAiMode('community'), 'auto');
   assert.equal(resolveFreeAiMode('invalid'), 'auto');
 
   assert.equal(resolveFreeModel('gemini-3.1-flash-lite'), 'gemini-3.1-flash-lite');
@@ -87,11 +87,10 @@ test('per-provider and per-model cooldowns isolate failures and cascade across c
 
   assert.deepEqual(getConfiguredProviders(env), ['gemini', 'groq', 'openrouter']);
 
-  // In offline mode, never emit online attempts
-  assert.deepEqual(
-    buildFreeModelAttemptOrder({ mode: 'offline', preferredModel: 'gemini-4-hydrogen', env }),
-    [],
-  );
+  // In auto mode, Gemini is prioritized first when ready
+  const initialAuto = buildFreeModelAttemptOrder({ mode: 'auto', preferredModel: 'gemini-4-hydrogen', env });
+  assert.equal(initialAuto[0]?.provider, 'gemini');
+  assert.equal(initialAuto[0]?.model, 'gemini-4-hydrogen');
 
   // When Gemini enters cooldown, Groq & OpenRouter :free remain ready and prioritized!
   markProviderCooldown('gemini', 'GEMINI_QUOTA_429', 60_000, 1000);

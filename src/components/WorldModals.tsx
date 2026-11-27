@@ -1,9 +1,17 @@
 import React, { useState } from 'react';
-import { RefreshCw, Sparkles, X, Compass, Users, Landmark, Plus, Trash2 } from 'lucide-react';
-import { GENDER_OPTIONS, SANDBOX_GENRE_CHIPS } from '../data/presets';
+import { RefreshCw, Sparkles, X, Compass, Users, Landmark, Plus, Trash2, Flame, Globe2, Heart } from 'lucide-react';
+import { GENDER_OPTIONS } from '../data/presets';
 import { aiRequestManager, requestAiWorldBuilder } from '../services/api';
 import { resolveNormalizedFreeMode } from '../services/ai/requestManager';
-import { buildLocalWorldFromPrompt, resolveSceneBackdrop } from '../utils/storyEngine';
+import {
+  ADULT_AXIS_OPTIONS,
+  DEFAULT_ADULT_PROFILE,
+  WORLD_SCALE_OPTIONS,
+  normalizeAdultProfile,
+} from '../utils/adultContent';
+import { buildCrossPowerSummary } from '../utils/genrePowerEncyclopedia';
+import { normalizeHaremConfig } from '../utils/haremEngine';
+import { resolveSceneBackdrop } from '../utils/storyEngine';
 import {
   VOICE_TONE_OPTIONS,
   inferDefaultVoiceTone,
@@ -11,14 +19,18 @@ import {
   resolveCharacterAnimePortrait,
 } from '../utils/voiceTone';
 import { STARTER_RACE_CATALOG } from '../utils/dynamicRpgEngine';
+import { GenrePowerEncyclopediaPicker } from './GenrePowerEncyclopediaPicker';
 import type {
+  AdultContentProfile,
   AppSettings,
   CustomFactionConfig,
   CustomWorldLocationConfig,
   CustomWorldQuestConfig,
   GenderOption,
+  HaremTone,
   VoiceToneId,
   WorldConfig,
+  WorldScale,
 } from '../types';
 
 interface CreatorModalProps {
@@ -56,9 +68,18 @@ export const WorldCreatorModal: React.FC<CreatorModalProps> = ({
   const [compVoiceTone, setCompVoiceTone] = useState<VoiceToneId | 'auto'>('auto');
 
   const [worldTitle, setWorldTitle] = useState('');
-  const [genre, setGenre] = useState('Dark Fantasy • Action • Romance');
+  const [genreTags, setGenreTags] = useState<string[]>(['Dark Fantasy', 'Action / Shonen']);
+  const [genre, setGenre] = useState('Dark Fantasy • Action / Shonen');
   const [worldRules, setWorldRules] = useState('');
   const [worldBoundaries, setWorldBoundaries] = useState('');
+  const [worldScale, setWorldScale] = useState<WorldScale>('kingdom');
+  const [outerWorldConcept, setOuterWorldConcept] = useState('');
+  const [universePrompt, setUniversePrompt] = useState('');
+  const [powerTags, setPowerTags] = useState<string[]>([]);
+  const [unboundCreativity, setUnboundCreativity] = useState(true);
+  const [adultProfile, setAdultProfile] = useState<AdultContentProfile>({ ...DEFAULT_ADULT_PROFILE });
+  const [haremEnabled, setHaremEnabled] = useState(false);
+  const [haremTone, setHaremTone] = useState<HaremTone>('romantic');
   const [powerSystem, setPowerSystem] = useState('');
   const [location, setLocation] = useState('ลานกว้างใต้แสงจันทร์');
   const [objective, setObjective] = useState('');
@@ -66,6 +87,8 @@ export const WorldCreatorModal: React.FC<CreatorModalProps> = ({
   const [scenarioTag, setScenarioTag] = useState('');
   const [initSuggestions, setInitSuggestions] = useState<string[]>([]);
   const [initItems, setInitItems] = useState<string[]>([]);
+  const [startingLocationPool, setStartingLocationPool] = useState<string[]>([]);
+  const [openingHookPool, setOpeningHookPool] = useState<string[]>([]);
   const [aiReady, setAiReady] = useState(false);
 
   const [showWorldSystems, setShowWorldSystems] = useState(false);
@@ -87,9 +110,18 @@ export const WorldCreatorModal: React.FC<CreatorModalProps> = ({
   const resetForm = () => {
     setAiWorldPrompt('');
     setWorldTitle('');
-    setGenre('Dark Fantasy • Action • Romance');
+    setGenreTags(['Dark Fantasy', 'Action / Shonen']);
+    setGenre('Dark Fantasy • Action / Shonen');
     setWorldRules('');
     setWorldBoundaries('');
+    setWorldScale('kingdom');
+    setOuterWorldConcept('');
+    setUniversePrompt('');
+    setPowerTags([]);
+    setUnboundCreativity(true);
+    setAdultProfile({ ...DEFAULT_ADULT_PROFILE });
+    setHaremEnabled(false);
+    setHaremTone('romantic');
     setPowerSystem('');
     setProName('');
     setProRole('');
@@ -109,6 +141,8 @@ export const WorldCreatorModal: React.FC<CreatorModalProps> = ({
     setScenarioTag('');
     setInitSuggestions([]);
     setInitItems([]);
+    setStartingLocationPool([]);
+    setOpeningHookPool([]);
     setAiReady(false);
     setShowAdvanced(false);
     setShowWorldSystems(false);
@@ -132,8 +166,22 @@ export const WorldCreatorModal: React.FC<CreatorModalProps> = ({
     try {
       const chosenRace =
         STARTER_RACE_CATALOG.find((r) => r.id === proRaceId)?.name || 'Human (มนุษย์)';
+      const effectiveAdultProfile =
+        settings.contentFilter === 'sfw'
+          ? { ...DEFAULT_ADULT_PROFILE, enabled: false }
+          : adultProfile;
+      const effectiveHaremConfig = normalizeHaremConfig(
+        {
+          enabled: haremEnabled,
+          progressionMode: hasCompanion ? 'organic_duo' : 'organic_solo',
+          castPreference: proGender === 'ชาย' ? 'male_pro_multi_heroine' : 'open_custom',
+          tone: settings.contentFilter === 'sfw' && haremTone === 'adult' ? 'romantic' : haremTone,
+        },
+        haremEnabled,
+      );
+      const genreText = genreTags.length > 0 ? genreTags.join(' • ') : genre;
       const localParams = {
-        promptText: aiWorldPrompt.trim(),
+        promptText: aiWorldPrompt.trim() || `${genreText} ที่มีปริศนาและการตัดสินใจเข้มข้น`,
         proName: cleanProName,
         proGender,
         proRaceId,
@@ -144,29 +192,36 @@ export const WorldCreatorModal: React.FC<CreatorModalProps> = ({
         compGender,
         compVoiceTone: compVoiceTone === 'auto' ? undefined : compVoiceTone,
         boundaries: worldBoundaries.trim(),
+        worldScale,
+        outerWorldConcept: outerWorldConcept.trim(),
+        powerTags,
+        universePrompt: universePrompt.trim(),
+        unboundCreativity,
+        adultProfile: effectiveAdultProfile,
+        haremConfig: effectiveHaremConfig,
       };
       const exec = await aiRequestManager.execute<WorldConfig>({
         mode: resolveNormalizedFreeMode(settings),
-        aiEnabled: settings.aiEnabled,
         remoteCall: () =>
           requestAiWorldBuilder({
             ...localParams,
-            promptText: aiWorldPrompt.trim() || `${genre} ที่มีปริศนาและการตัดสินใจเข้มข้น`,
             proVoiceTone,
             compVoiceTone,
             settings,
           }),
-        offlineFallback: () => buildLocalWorldFromPrompt(localParams),
       });
       const built = exec.data;
-      if (exec.fallbackReason && settings.aiEnabled && settings.freeAiMode !== 'offline') {
-        onToast(exec.fallbackReason, 'info');
-      }
 
       setWorldTitle(built.title || '');
       setGenre(built.genre || 'Anime Roleplay');
       setWorldRules(built.worldRules || '');
       setWorldBoundaries(built.worldBoundaries || worldBoundaries.trim() || built.worldRules || '');
+      if (built.worldScale) setWorldScale(built.worldScale);
+      if (built.outerWorldConcept) setOuterWorldConcept(built.outerWorldConcept);
+      if (built.universePrompt) setUniversePrompt(built.universePrompt);
+      if (Array.isArray(built.powerTags) && built.powerTags.length > 0) setPowerTags(built.powerTags);
+      if (Array.isArray(built.startingLocationPool)) setStartingLocationPool(built.startingLocationPool);
+      if (Array.isArray(built.openingHookPool)) setOpeningHookPool(built.openingHookPool);
       setPowerSystem(built.powerSystem || '');
       setLocation(built.location || 'ลานกว้างกลางเมือง');
       setObjective(built.initialObjective || '');
@@ -234,11 +289,20 @@ export const WorldCreatorModal: React.FC<CreatorModalProps> = ({
     }
 
     const finalTitle = (built?.title || worldTitle).trim() || 'โลกอนิเมะใหม่';
-    const finalGenre = (built?.genre || genre).trim() || 'Anime Roleplay';
+    const finalGenre =
+      (built?.genre || (genreTags.length > 0 ? genreTags.join(' • ') : genre)).trim() ||
+      'Anime Roleplay';
     const finalRules =
       (built?.worldRules || worldRules).trim() || 'ดำเนินเรื่องตามการตัดสินใจของผู้เล่นอย่างอิสระ';
     const finalBoundaries = (built?.worldBoundaries || worldBoundaries || finalRules).trim();
-    const finalPower = (built?.powerSystem || powerSystem).trim() || 'พัฒนาตามการกระทำของผู้เล่น';
+    const resolvedPowerTags =
+      built?.powerTags && built.powerTags.length > 0 ? built.powerTags : powerTags;
+    const crossSummary = buildCrossPowerSummary(resolvedPowerTags);
+    const finalPower =
+      (built?.powerSystem || powerSystem).trim() ||
+      (resolvedPowerTags.length > 0
+        ? `${crossSummary.synergyLabel}: ${crossSummary.synergyConcept}`
+        : 'พัฒนาตามการกระทำของผู้เล่น');
     const finalLoc = (built?.location || location).trim() || 'ลานกว้างใต้แสงจันทร์';
     const finalItems =
       built?.initialItems?.length ? built.initialItems : initItems.length ? initItems : ['ของติดตัวประจำกาย'];
@@ -300,6 +364,21 @@ export const WorldCreatorModal: React.FC<CreatorModalProps> = ({
     const resolvedRole =
       proRole.trim() || built?.protagonist?.role || 'ผู้เริ่มต้นเส้นทางอิสระ (พัฒนาตามการกระทำ)';
 
+    const effectiveAdult =
+      settings.contentFilter === 'sfw'
+        ? { ...DEFAULT_ADULT_PROFILE, enabled: false }
+        : normalizeAdultProfile(built?.adultProfile || adultProfile, adultProfile.enabled);
+
+    const finalHaremConfig = normalizeHaremConfig(
+      built?.haremConfig || {
+        enabled: haremEnabled,
+        progressionMode: hasCompanion ? 'organic_duo' : 'organic_solo',
+        castPreference: proGender === 'ชาย' ? 'male_pro_multi_heroine' : 'open_custom',
+        tone: settings.contentFilter === 'sfw' && haremTone === 'adult' ? 'romantic' : haremTone,
+      },
+      haremEnabled,
+    );
+
     const newWorld: WorldConfig = {
       id: `custom-${Date.now()}`,
       title: finalTitle,
@@ -312,9 +391,29 @@ export const WorldCreatorModal: React.FC<CreatorModalProps> = ({
       isCustom: true,
       isSandbox: false,
       hasCompanion,
-      accentHex: '#7c5cff',
+      isMature: effectiveAdult.enabled,
+      adultProfile: effectiveAdult,
+      haremConfig: finalHaremConfig,
+      worldScale: built?.worldScale || worldScale,
+      outerWorldConcept: (built?.outerWorldConcept || outerWorldConcept).trim() || undefined,
+      universePrompt: (built?.universePrompt || universePrompt).trim() || undefined,
+      powerTags: resolvedPowerTags,
+      unboundCreativity,
+      startingLocationPool:
+        built?.startingLocationPool && built.startingLocationPool.length > 0
+          ? built.startingLocationPool
+          : startingLocationPool.length > 0
+            ? startingLocationPool
+            : undefined,
+      openingHookPool:
+        built?.openingHookPool && built.openingHookPool.length > 0
+          ? built.openingHookPool
+          : openingHookPool.length > 0
+            ? openingHookPool
+            : undefined,
+      accentHex: effectiveAdult.enabled ? '#e11d48' : '#7c5cff',
       genre: finalGenre,
-      toneTags: [],
+      toneTags: genreTags,
       worldRules: finalRules,
       worldBoundaries: finalBoundaries,
       powerSystem: finalPower,
@@ -546,7 +645,9 @@ export const WorldCreatorModal: React.FC<CreatorModalProps> = ({
 
           {/* Step 3: World Concept */}
           <div className="space-y-3">
-            <div className="text-xs font-medium text-violet-300">3. ไอเดียโลกและขอบเขต</div>
+            <div className="text-xs font-medium text-violet-300">
+              3. ไอเดียโลก สเกลจักรวาล ระบบพลัง และความอิสระ
+            </div>
             <textarea
               rows={3}
               value={aiWorldPrompt}
@@ -558,36 +659,223 @@ export const WorldCreatorModal: React.FC<CreatorModalProps> = ({
               className="w-full rounded-xl bg-[var(--nl-bg)] border border-white/12 px-3.5 py-2.5 text-sm text-white placeholder-slate-500 focus:border-[#38bdf8] focus:outline-none"
             />
 
-            <div className="flex flex-wrap gap-1.5">
-              {SANDBOX_GENRE_CHIPS.slice(0, 8).map((chip) => (
-                <button
-                  key={chip}
-                  type="button"
-                  onClick={() => {
-                    setAiWorldPrompt((prev) =>
-                      prev.includes(chip) ? prev : `${prev ? prev + ' ' : ''}[${chip}]`,
-                    );
+            <GenrePowerEncyclopediaPicker
+              selectedGenres={genreTags}
+              selectedPowers={powerTags}
+              disabled={isBuilding}
+              onToggleGenre={(genreId) => {
+                setGenreTags((prev) => {
+                  const next = prev.includes(genreId)
+                    ? prev.filter((g) => g !== genreId)
+                    : [...prev, genreId];
+                  if (next.length > 0) setGenre(next.join(' • '));
+                  return next;
+                });
+                setAiReady(false);
+              }}
+              onTogglePower={(powerId) => {
+                setPowerTags((prev) =>
+                  prev.includes(powerId)
+                    ? prev.filter((t) => t !== powerId)
+                    : [...prev, powerId],
+                );
+                setAiReady(false);
+              }}
+              onSetGenres={(genres) => {
+                setGenreTags(genres);
+                if (genres.length > 0) setGenre(genres.join(' • '));
+                setAiReady(false);
+              }}
+              onSetPowers={(powers) => {
+                setPowerTags(powers);
+                setAiReady(false);
+              }}
+            />
+
+            {/* World Scale & Outer-World */}
+            <div className="rounded-xl bg-[var(--nl-bg)] border border-white/10 p-3.5 space-y-3">
+              <div className="space-y-1.5">
+                <div className="text-xs font-medium text-sky-300 flex items-center gap-1.5">
+                  <Globe2 className="w-3.5 h-3.5" />
+                  <span>ขนาดจักรวาลของโลกนี้ (World Scale)</span>
+                </div>
+                <div className="grid grid-cols-2 sm:grid-cols-5 gap-1.5">
+                  {WORLD_SCALE_OPTIONS.map((opt) => (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      title={opt.description}
+                      onClick={() => {
+                        setWorldScale(opt.id);
+                        setAiReady(false);
+                      }}
+                      className={`px-2 py-1.5 rounded-lg text-[11px] border transition-colors ${
+                        worldScale === opt.id
+                          ? 'bg-sky-500/20 border-sky-400 text-sky-100 font-medium'
+                          : 'bg-[var(--nl-surface)] border-white/10 text-slate-400 hover:text-slate-200'
+                      }`}
+                    >
+                      {opt.shortLabel}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-xs text-slate-300 mb-1">
+                  สิ่งที่อยู่นอกโลก / นอกจักรวาล (ระบุหรือเว้นให้ AI ออกแบบ)
+                </label>
+                <input
+                  type="text"
+                  value={outerWorldConcept}
+                  onChange={(e) => {
+                    setOuterWorldConcept(e.target.value);
                     setAiReady(false);
                   }}
-                  className="px-2.5 py-1 rounded-lg bg-[var(--nl-bg)] hover:bg-white/10 border border-white/10 text-xs text-slate-300 transition-colors"
-                >
-                  + {chip}
-                </button>
-              ))}
+                  placeholder="เช่น ดาวรกร้างนอกวงโคจร, เทพภายนอก, อาณาจักรต่างมิติเหนือรอยแยก..."
+                  className="w-full rounded-xl bg-[var(--nl-surface)] border border-white/12 px-3 py-2 text-xs text-white placeholder-slate-500 focus:border-sky-400 focus:outline-none"
+                />
+              </div>
             </div>
 
-            <div>
-              <label className="block text-xs text-slate-300 mb-1.5">
-                ขอบเขตของโลก / สิ่งที่ห้ามหลุดธีม (ไม่บังคับ)
-              </label>
-              <input
-                type="text"
-                value={worldBoundaries}
-                onChange={(e) => setWorldBoundaries(e.target.value)}
-                placeholder="เช่น คุมธีมดาร์กแฟนตาซียุคกลาง ไม่มีปืนสมัยใหม่ เน้นการเอาตัวรอด..."
-                className="w-full rounded-xl bg-[var(--nl-bg)] border border-white/12 px-3.5 py-2.5 text-sm text-white placeholder-slate-500 focus:border-[#38bdf8] focus:outline-none"
-              />
+            {/* Organic Multi-Heroine Harem Config */}
+            <div className="rounded-xl bg-[var(--nl-bg)] border border-pink-400/25 p-3.5 space-y-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <label className="inline-flex items-center gap-2 text-xs font-semibold text-pink-200 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={haremEnabled}
+                    onChange={(e) => {
+                      const checked = e.target.checked;
+                      setHaremEnabled(checked);
+                      if (checked && proGender !== 'ชาย' && !proName.trim()) {
+                        setProGender('ชาย');
+                      }
+                      setAiReady(false);
+                    }}
+                    className="w-4 h-4 accent-pink-500"
+                  />
+                  <Heart className="w-3.5 h-3.5 text-pink-400" />
+                  <span>เปิดระบบฮาเร็ม (เริ่มฉายเดี่ยว/คู่เดียว แล้วค่อยสะสมคู่บทบาทหญิงระหว่างเรื่อง)</span>
+                </label>
+                {haremEnabled && (
+                  <select
+                    value={haremTone}
+                    onChange={(e) => setHaremTone(e.target.value as HaremTone)}
+                    aria-label="โทนฮาเร็ม"
+                    className="rounded-lg bg-[var(--nl-surface)] border border-pink-400/35 px-2.5 py-1 text-[11px] text-pink-100"
+                  >
+                    <option value="romantic">โทน: โรแมนติกอนิเมะ</option>
+                    <option value="dramatic">โทน: ดราม่า & หึงหวง</option>
+                    {settings.contentFilter !== 'sfw' && (
+                      <option value="adult">โทน: ผู้ใหญ่ 18+ เร่าร้อน</option>
+                    )}
+                  </select>
+                )}
+              </div>
+              {haremEnabled && (
+                <p className="text-[11px] text-slate-400">
+                  แนะนำเริ่มแบบฉายเดี่ยวหรือคู่เดียวแล้วค่อยพบนางเอกหลากบุคลิก (ซึนเดเระ คูลเดเระ พี่สาว คุณหนู ฯลฯ) ระหว่างเล่น — ปรับเพศตัวเอกได้อิสระ
+                </p>
+              )}
             </div>
+
+            <div className="space-y-2">
+              <label className="flex items-center justify-between p-3 rounded-xl bg-[var(--nl-bg)] border border-violet-400/25 cursor-pointer">
+                <div>
+                  <div className="text-xs font-medium text-violet-200">
+                    เปิดเสรีไร้กรอบ (Unbound Creativity)
+                  </div>
+                  <div className="text-[11px] text-slate-400">
+                    อนุญาตให้โลกขยายสเกล พลัง และปมเหตุการณ์เกินขอบเขตเดิมได้ตามจินตนาการ
+                  </div>
+                </div>
+                <input
+                  type="checkbox"
+                  checked={unboundCreativity}
+                  onChange={(e) => setUnboundCreativity(e.target.checked)}
+                  className="w-4 h-4 accent-[#a855f7]"
+                />
+              </label>
+
+              <div>
+                <label className="block text-xs text-slate-300 mb-1.5">
+                  แนวทางเสริม / สิ่งที่อยากให้ยึดถือ (ไม่บังคับ)
+                </label>
+                <input
+                  type="text"
+                  value={worldBoundaries}
+                  onChange={(e) => setWorldBoundaries(e.target.value)}
+                  placeholder="เช่น คุมโทนดาร์กแฟนตาซีหม่นลึก หรือผสมอาวุธสมัยใหม่ได้..."
+                  className="w-full rounded-xl bg-[var(--nl-bg)] border border-white/12 px-3.5 py-2.5 text-sm text-white placeholder-slate-500 focus:border-[#38bdf8] focus:outline-none"
+                />
+              </div>
+            </div>
+
+            {settings.contentFilter !== 'sfw' && (
+              <div className="rounded-xl bg-[var(--nl-bg)] border border-rose-500/30 p-3.5 space-y-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <label className="inline-flex items-center gap-2 text-xs font-semibold text-rose-200 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={adultProfile.enabled}
+                      onChange={(e) =>
+                        setAdultProfile((prev) => ({ ...prev, enabled: e.target.checked }))
+                      }
+                      className="w-4 h-4 accent-[#e11d48]"
+                    />
+                    <Flame className="w-3.5 h-3.5 text-rose-400" />
+                    <span>ตั้งค่าโลกนี้เป็น Adult Mode 18+ (Seinen / Dark Fantasy)</span>
+                  </label>
+                  {adultProfile.enabled && (
+                    <select
+                      value={adultProfile.intensity}
+                      onChange={(e) =>
+                        setAdultProfile((prev) => ({
+                          ...prev,
+                          intensity: e.target.value as AdultContentProfile['intensity'],
+                        }))
+                      }
+                      aria-label="ความเข้มข้น 18+"
+                      className="rounded-lg bg-[var(--nl-surface)] border border-rose-400/35 px-2 py-1 text-[11px] text-rose-100"
+                    >
+                      <option value="balanced">สมดุลผู้ใหญ่</option>
+                      <option value="intense">เข้มข้น 18+</option>
+                      <option value="extreme">ดิบสูงสุด (Extreme)</option>
+                    </select>
+                  )}
+                </div>
+
+                {adultProfile.enabled && (
+                  <div className="flex flex-wrap gap-1.5">
+                    {ADULT_AXIS_OPTIONS.map((axis) => {
+                      const active = adultProfile[axis.key];
+                      return (
+                        <button
+                          key={axis.key}
+                          type="button"
+                          title={axis.description}
+                          onClick={() =>
+                            setAdultProfile((prev) => ({
+                              ...prev,
+                              [axis.key]: !prev[axis.key],
+                            }))
+                          }
+                          className={`px-2.5 py-1 rounded-lg text-[11px] border transition-colors ${
+                            active
+                              ? 'bg-rose-500/20 border-rose-400 text-rose-100 font-medium'
+                              : 'bg-[var(--nl-surface)] border-white/10 text-slate-400'
+                          }`}
+                        >
+                          {active ? '✓ ' : ''}
+                          {axis.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            )}
 
             <button
               type="button"
@@ -981,6 +1269,7 @@ export const WorldCreatorModal: React.FC<CreatorModalProps> = ({
 
 interface WorldCustomizerModalProps {
   draft: (WorldConfig & { itemsText: string; hasCompanion: boolean }) | null;
+  sfwFiltered?: boolean;
   onChange: React.Dispatch<
     React.SetStateAction<(WorldConfig & { itemsText: string; hasCompanion: boolean }) | null>
   >;
@@ -992,6 +1281,7 @@ interface WorldCustomizerModalProps {
 
 export const WorldCustomizerModal: React.FC<WorldCustomizerModalProps> = ({
   draft,
+  sfwFiltered = false,
   onChange,
   saveAsCopy,
   onToggleSaveAsCopy,
@@ -1148,36 +1438,230 @@ export const WorldCustomizerModal: React.FC<WorldCustomizerModalProps> = ({
             placeholder="ขอบเขตและกฎเหล็กของโลกนี้"
           />
 
-          <div className="flex flex-wrap gap-1.5">
-            {SANDBOX_GENRE_CHIPS.map((tag) => {
-              const active = (draft.toneTags || []).includes(tag);
-              return (
-                <button
-                  key={tag}
-                  type="button"
-                  onClick={() =>
-                    onChange((p) => {
-                      if (!p) return p;
-                      const current = p.toneTags || [];
-                      const next = active ? current.filter((t) => t !== tag) : [...current, tag];
-                      return {
-                        ...p,
-                        toneTags: next,
-                        genre: next.length ? next.join(' • ') : p.genre,
-                      };
-                    })
+          <div className="rounded-xl bg-[var(--nl-bg)] border border-white/10 p-3.5 space-y-2.5">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+              <div>
+                <label className="block text-[11px] text-sky-300 mb-1">สเกลของโลก (World Scale)</label>
+                <select
+                  value={draft.worldScale || 'kingdom'}
+                  onChange={(e) =>
+                    onChange((p) =>
+                      p ? { ...p, worldScale: e.target.value as WorldScale } : p,
+                    )
                   }
-                  className={`px-2.5 py-1 rounded-lg text-xs border transition-colors ${
-                    active
-                      ? 'bg-[var(--nl-accent)]/25 border-[var(--nl-accent)] text-white'
-                      : 'bg-[var(--nl-bg)] border-white/10 text-slate-400 hover:text-slate-200'
-                  }`}
+                  aria-label="สเกลของโลก"
+                  className="w-full rounded-lg bg-[var(--nl-surface)] border border-white/12 px-3 py-2 text-xs text-white"
                 >
-                  {tag}
-                </button>
-              );
-            })}
+                  {WORLD_SCALE_OPTIONS.map((opt) => (
+                    <option key={opt.id} value={opt.id}>
+                      {opt.shortLabel} — {opt.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="block text-[11px] text-sky-300 mb-1">
+                  สิ่งที่อยู่นอกโลก / นอกจักรวาล
+                </label>
+                <input
+                  type="text"
+                  value={draft.outerWorldConcept || ''}
+                  onChange={(e) =>
+                    onChange((p) => (p ? { ...p, outerWorldConcept: e.target.value } : p))
+                  }
+                  placeholder="ระบุสิ่งลี้ลับนอกโลก หรือเว้นว่าง..."
+                  className="w-full rounded-lg bg-[var(--nl-surface)] border border-white/12 px-3 py-2 text-xs text-white"
+                />
+              </div>
+            </div>
+
+            <textarea
+              rows={2}
+              value={draft.universePrompt || ''}
+              onChange={(e) =>
+                onChange((p) => (p ? { ...p, universePrompt: e.target.value } : p))
+              }
+              placeholder="Universe Lore Prompt เฉพาะตัวของโลกนี้..."
+              className="w-full rounded-lg bg-[var(--nl-surface)] border border-white/12 px-3 py-2 text-xs text-white"
+            />
+
+            <label className="flex items-center justify-between text-xs text-violet-200 cursor-pointer pt-1">
+              <span>เปิดเสรีไร้กรอบ (Unbound Creativity)</span>
+              <input
+                type="checkbox"
+                checked={draft.unboundCreativity !== false}
+                onChange={(e) =>
+                  onChange((p) => (p ? { ...p, unboundCreativity: e.target.checked } : p))
+                }
+                className="w-4 h-4 accent-[#a855f7]"
+              />
+            </label>
+
+            {!sfwFiltered && (
+              <div className="pt-2 border-t border-white/10 space-y-2">
+                <label className="flex items-center justify-between text-xs text-rose-200 cursor-pointer">
+                  <span className="inline-flex items-center gap-1.5 font-medium">
+                    <Flame className="w-3.5 h-3.5 text-rose-400" />
+                    <span>เปิดโหมดผู้ใหญ่ 18+ (Dark Fantasy / ล่อแหลม / ความรุนแรง)</span>
+                  </span>
+                  <input
+                    type="checkbox"
+                    checked={Boolean(draft.adultProfile?.enabled ?? draft.isMature)}
+                    onChange={(e) =>
+                      onChange((p) => {
+                        if (!p) return p;
+                        const nextProfile = normalizeAdultProfile(p.adultProfile, e.target.checked);
+                        nextProfile.enabled = e.target.checked;
+                        return { ...p, isMature: e.target.checked, adultProfile: nextProfile };
+                      })
+                    }
+                    className="w-4 h-4 accent-[#e11d48]"
+                  />
+                </label>
+
+                {(draft.adultProfile?.enabled ?? draft.isMature) && (
+                  <div className="flex flex-wrap gap-1.5">
+                    {ADULT_AXIS_OPTIONS.map((axis) => {
+                      const prof = normalizeAdultProfile(draft.adultProfile, true);
+                      const active = prof[axis.key];
+                      return (
+                        <button
+                          key={axis.key}
+                          type="button"
+                          onClick={() =>
+                            onChange((p) => {
+                              if (!p) return p;
+                              const nextProf = normalizeAdultProfile(p.adultProfile, true);
+                              nextProf[axis.key] = !nextProf[axis.key];
+                              return { ...p, isMature: true, adultProfile: nextProf };
+                            })
+                          }
+                          className={`px-2 py-1 rounded-lg text-[11px] border ${
+                            active
+                              ? 'bg-rose-500/20 border-rose-400 text-rose-100'
+                              : 'bg-[var(--nl-surface)] border-white/10 text-slate-400'
+                          }`}
+                        >
+                          {active ? '✓ ' : ''}
+                          {axis.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            )}
           </div>
+
+            <GenrePowerEncyclopediaPicker
+              selectedGenres={draft.toneTags || []}
+              selectedPowers={draft.powerTags || []}
+              defaultCollapsedBrowsers
+              onToggleGenre={(genreId) =>
+                onChange((p) => {
+                  if (!p) return p;
+                  const current = p.toneTags || [];
+                  const next = current.includes(genreId)
+                    ? current.filter((t) => t !== genreId)
+                    : [...current, genreId];
+                  return {
+                    ...p,
+                    toneTags: next,
+                    genre: next.length ? next.join(' • ') : p.genre,
+                  };
+                })
+              }
+              onTogglePower={(powerId) =>
+                onChange((p) => {
+                  if (!p) return p;
+                  const current = p.powerTags || [];
+                  const next = current.includes(powerId)
+                    ? current.filter((t) => t !== powerId)
+                    : [...current, powerId];
+                  const sum = buildCrossPowerSummary(next);
+                  return {
+                    ...p,
+                    powerTags: next,
+                    powerSystem:
+                      next.length > 0 ? `${sum.synergyLabel}: ${sum.synergyConcept}` : p.powerSystem,
+                  };
+                })
+              }
+              onSetGenres={(genres) =>
+                onChange((p) =>
+                  p
+                    ? {
+                        ...p,
+                        toneTags: genres,
+                        genre: genres.length ? genres.join(' • ') : p.genre,
+                      }
+                    : p,
+                )
+              }
+              onSetPowers={(powers) =>
+                onChange((p) => {
+                  if (!p) return p;
+                  const sum = buildCrossPowerSummary(powers);
+                  return {
+                    ...p,
+                    powerTags: powers,
+                    powerSystem:
+                      powers.length > 0 ? `${sum.synergyLabel}: ${sum.synergyConcept}` : p.powerSystem,
+                  };
+                })
+              }
+            />
+
+            <div className="rounded-xl bg-[var(--nl-bg)] border border-pink-400/25 p-3.5 space-y-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <label className="inline-flex items-center gap-2 text-xs font-semibold text-pink-200 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={Boolean(draft.haremConfig?.enabled)}
+                    onChange={(e) =>
+                      onChange((p) => {
+                        if (!p) return p;
+                        const nextCfg = normalizeHaremConfig(
+                          {
+                            ...p.haremConfig,
+                            enabled: e.target.checked,
+                            progressionMode: p.hasCompanion ? 'organic_duo' : 'organic_solo',
+                          },
+                          e.target.checked,
+                        );
+                        return { ...p, haremConfig: nextCfg };
+                      })
+                    }
+                    className="w-4 h-4 accent-pink-500"
+                  />
+                  <Heart className="w-3.5 h-3.5 text-pink-400" />
+                  <span>เปิดระบบฮาเร็ม (สะสมคู่บทบาทระหว่างเรื่อง)</span>
+                </label>
+                {draft.haremConfig?.enabled && (
+                  <select
+                    value={draft.haremConfig.tone}
+                    onChange={(e) =>
+                      onChange((p) => {
+                        if (!p) return p;
+                        return {
+                          ...p,
+                          haremConfig: normalizeHaremConfig(
+                            { ...p.haremConfig, enabled: true, tone: e.target.value as HaremTone },
+                            true,
+                          ),
+                        };
+                      })
+                    }
+                    aria-label="โทนความสัมพันธ์ฮาเร็ม"
+                    className="rounded-lg bg-[var(--nl-surface)] border border-pink-400/35 px-2.5 py-1 text-[11px] text-pink-100"
+                  >
+                    <option value="romantic">โทน: โรแมนติกอนิเมะ</option>
+                    <option value="dramatic">โทน: ดราม่า & หึงหวง</option>
+                    {!sfwFiltered && <option value="adult">โทน: ผู้ใหญ่ 18+ เร่าร้อน</option>}
+                  </select>
+                )}
+              </div>
+            </div>
 
           <div className="rounded-xl bg-[var(--nl-bg)] border border-white/10 p-4 space-y-3">
             <label className="flex items-center justify-between text-xs text-[#38bdf8] cursor-pointer">

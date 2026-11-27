@@ -2,85 +2,67 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { AiRequestManager, resolveNormalizedFreeMode } from './requestManager';
 
-test('AiRequestManager enters cooldown on 429 and falls back to offline immediately without retrying', async () => {
+test('AiRequestManager propagates 429 errors without silent offline fallback and records cooldown telemetry', async () => {
   const mgr = new AiRequestManager(2, 30_000);
   let remoteCalls = 0;
 
-  const first = await mgr.execute({
-    mode: 'auto',
-    aiEnabled: true,
-    remoteCall: async () => {
-      remoteCalls += 1;
-      const err = new Error('RESOURCE_EXHAUSTED 429') as Error & { status?: number; code?: string };
-      err.status = 429;
-      err.code = 'RATE_LIMITED';
-      throw err;
-    },
-    offlineFallback: () => 'offline-turn-1',
-  });
+  await assert.rejects(
+    () =>
+      mgr.execute({
+        mode: 'auto',
+        remoteCall: async () => {
+          remoteCalls += 1;
+          const err = new Error('RESOURCE_EXHAUSTED 429') as Error & { status?: number; code?: string };
+          err.status = 429;
+          err.code = 'RATE_LIMITED';
+          throw err;
+        },
+      }),
+    /RESOURCE_EXHAUSTED 429/,
+  );
 
-  assert.equal(first.data, 'offline-turn-1');
-  assert.equal(first.source, 'offline');
   assert.equal(remoteCalls, 1);
   assert.equal(mgr.isCooldownActive(), true);
 
-  // Subsequent call during cooldown must bypass remoteCall completely
-  const second = await mgr.execute({
+  // Explicit retry still calls remoteCall so server-side multi-provider failover can run
+  const retryRes = await mgr.execute({
     mode: 'auto',
-    aiEnabled: true,
     remoteCall: async () => {
       remoteCalls += 1;
-      return 'gemini-should-not-run';
+      return 'gemini-ok';
     },
-    offlineFallback: () => 'offline-turn-2',
   });
 
-  assert.equal(second.data, 'offline-turn-2');
-  assert.equal(second.source, 'offline');
-  assert.equal(remoteCalls, 1);
+  assert.equal(retryRes.data, 'gemini-ok');
+  assert.equal(retryRes.source, 'gemini');
+  assert.equal(remoteCalls, 2);
+  assert.equal(mgr.isCooldownActive(), false);
 });
 
-test('AiRequestManager caches identical cacheKey results and respects offline mode directly', async () => {
+test('AiRequestManager caches identical cacheKey results cleanly', async () => {
   const mgr = new AiRequestManager(2, 30_000);
   let calls = 0;
 
   const r1 = await mgr.execute({
     mode: 'auto',
-    aiEnabled: true,
     cacheKey: 'suggestions:turn:1',
     remoteCall: async () => {
       calls += 1;
       return ['A', 'B', 'C'];
     },
-    offlineFallback: () => ['fallback'],
   });
   const r2 = await mgr.execute({
     mode: 'auto',
-    aiEnabled: true,
     cacheKey: 'suggestions:turn:1',
     remoteCall: async () => {
       calls += 1;
       return ['X'];
     },
-    offlineFallback: () => ['fallback'],
   });
 
   assert.deepEqual(r1.data, ['A', 'B', 'C']);
   assert.deepEqual(r2.data, ['A', 'B', 'C']);
   assert.equal(r2.fromCache, true);
-  assert.equal(calls, 1);
-
-  const offlineRes = await mgr.execute({
-    mode: 'offline',
-    aiEnabled: true,
-    remoteCall: async () => {
-      calls += 1;
-      return ['remote'];
-    },
-    offlineFallback: () => ['pure-offline'],
-  });
-  assert.deepEqual(offlineRes.data, ['pure-offline']);
-  assert.equal(offlineRes.source, 'offline');
   assert.equal(calls, 1);
 });
 
@@ -92,7 +74,6 @@ test('AiRequestManager enforces concurrency limit of 2 in-flight remote calls', 
   const task = (id: number) =>
     mgr.execute({
       mode: 'auto',
-      aiEnabled: true,
       remoteCall: async () => {
         active += 1;
         maxObserved = Math.max(maxObserved, active);
@@ -100,7 +81,6 @@ test('AiRequestManager enforces concurrency limit of 2 in-flight remote calls', 
         active -= 1;
         return id;
       },
-      offlineFallback: () => -id,
     });
 
   const results = await Promise.all([task(1), task(2), task(3), task(4)]);
@@ -111,11 +91,12 @@ test('AiRequestManager enforces concurrency limit of 2 in-flight remote calls', 
   );
 });
 
-test('resolveNormalizedFreeMode migrates legacy hybrid/community cleanly', () => {
-  assert.equal(resolveNormalizedFreeMode({ aiEnabled: false, freeAiMode: 'auto' }), 'offline');
+test('resolveNormalizedFreeMode migrates legacy offline/hybrid/community modes to free AI auto', () => {
+  assert.equal(resolveNormalizedFreeMode({ aiEnabled: false, freeAiMode: 'auto' }), 'auto');
   assert.equal(resolveNormalizedFreeMode({ aiEnabled: true, freeAiMode: 'hybrid' as never }), 'auto');
   assert.equal(resolveNormalizedFreeMode({ aiEnabled: true, freeAiMode: 'multi' as never }), 'auto');
-  assert.equal(resolveNormalizedFreeMode({ aiEnabled: true, freeAiMode: 'community' as never }), 'offline');
+  assert.equal(resolveNormalizedFreeMode({ aiEnabled: true, freeAiMode: 'community' as never }), 'auto');
+  assert.equal(resolveNormalizedFreeMode({ aiEnabled: true, freeAiMode: 'offline' as never }), 'auto');
   assert.equal(resolveNormalizedFreeMode({ aiEnabled: true, freeAiMode: 'gemini' }), 'gemini');
 });
 

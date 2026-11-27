@@ -49,6 +49,13 @@ import {
   sanitizeServerTurnResult,
   VOICE_TONE_DIRECTIVES,
 } from './src/utils/aiPromptBuilder.ts';
+import {
+  getWorldScaleLabelThai,
+  normalizeAdultProfile,
+  resolveEffectiveAdultProfile,
+} from './src/utils/adultContent.ts';
+import { buildCrossPowerSummary } from './src/utils/genrePowerEncyclopedia.ts';
+import { normalizeHaremConfig } from './src/utils/haremEngine.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -82,10 +89,12 @@ const OPENING_SCENARIO_SEEDS = [
   'ความเข้าใจผิด การสะกดรอย หรือการถูกจับตามองจากบุคคลปริศนาในพื้นที่',
   'การถูกดึงเข้าไปพัวพันกับภารกิจลับหรือเหตุการณ์แปลกประหลาดตั้งแต่ก้าวแรก',
   'การพบปะในสถานที่ที่ไม่คาดคิดพร้อมแรงจูงใจแอบแฝงของฝ่ายตรงข้าม',
+  'ตลาดมืด การประมูลลับ หรือการต่อรองที่เดิมพันด้วยอิสรภาพและชีวิต',
+  'ความผิดปกติจากนอกโลก รอยแยกท้องฟ้า หรือพลังปริศนาที่เพิ่งตื่นขึ้นเฉพาะบุคคล',
 ];
 
 function getAiClient(): GoogleGenAI {
-  const apiKey = process.env.GEMINI_API_KEY;
+  const apiKey = process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY;
   if (!apiKey || !apiKey.trim()) {
     throw new Error('MISSING_GEMINI_API_KEY');
   }
@@ -360,9 +369,6 @@ async function generateFreeAiText(params: {
   signal?: AbortSignal;
 }): Promise<{ text: string; provider: AiProviderId; modelUsed: string }> {
   const mode = resolveFreeAiMode(params.settings?.freeAiMode);
-  if (mode === 'offline') {
-    throw new Error('OFFLINE_MODE_REQUESTED');
-  }
 
   const configured = getConfiguredProviders();
   if (configured.length === 0) {
@@ -450,7 +456,11 @@ function handleApiError(res: express.Response, err: unknown, signal?: AbortSigna
     return;
   }
   const payload = resolveApiErrorPayload(err);
-  console.error('[Novus Luminum AI Error]', payload.code, payload.detail || payload.error);
+  if (payload.code === 'MISSING_API_KEY') {
+    console.warn('[Novus Luminum AI Notice]', payload.code, payload.detail || payload.error);
+  } else {
+    console.error('[Novus Luminum AI Error]', payload.code, payload.detail || payload.error);
+  }
   return res.status(payload.status).json({
     error: payload.error,
     code: payload.code,
@@ -497,7 +507,6 @@ async function createServer() {
       aiConfigured: configuredProviders.length > 0,
       configuredProviders,
       providerStatuses,
-      offlineEngineAvailable: true,
       geminiCooldownActive: cooldown.active,
       geminiCooldownRemainingMs: cooldown.remainingMs,
       allowedFreeModels: Array.from(ALLOWED_FREE_MODELS),
@@ -539,11 +548,27 @@ async function createServer() {
       const compVoiceTone = rawCompTone !== 'auto' && VOICE_TONE_DIRECTIVES[rawCompTone] ? rawCompTone : '';
       const promptText = String(
         body.promptText || 'โลกอนิเมะแฟนตาซีผจญภัยที่เต็มไปด้วยปริศนาและการตัดสินใจ',
-      ).slice(0, 1200);
+      ).slice(0, 1400);
       const boundaries = String(
-        body.boundaries || 'กำหนดขอบเขตธีมและกฎเหล็กให้ชัดเจนตามไอเดียโลก เพื่อไม่ให้เรื่องหลุดธีม',
+        body.boundaries || 'กำหนดธีมหลักและกติกาโลกตามไอเดียผู้เล่น โดยเปิดโอกาสให้เรื่องราวพัฒนาได้หลากหลาย',
       ).slice(0, 800);
+      const worldScale = String(body.worldScale || 'kingdom').slice(0, 40);
+      const outerWorldConcept = String(body.outerWorldConcept || '').trim().slice(0, 600);
+      const universePrompt = String(body.universePrompt || '').trim().slice(0, 600);
+      const powerTags = Array.isArray(body.powerTags)
+        ? body.powerTags.map((p) => String(p).trim()).filter(Boolean).slice(0, 12)
+        : [];
+      const unboundCreativity = body.unboundCreativity !== false;
       const settings = (body.settings || {}) as Record<string, unknown>;
+      const adultProfile = normalizeAdultProfile(
+        body.adultProfile as Record<string, unknown> | undefined,
+        Boolean((body.adultProfile as Record<string, unknown> | undefined)?.enabled),
+      );
+      const haremConfig = normalizeHaremConfig(
+        body.haremConfig as Record<string, unknown> | undefined,
+        Boolean((body.haremConfig as Record<string, unknown> | undefined)?.enabled),
+      );
+      const powerSummary = buildCrossPowerSummary(powerTags);
 
       const uniqueSeed = Math.floor(Math.random() * 900000) + 100000;
       const scenarioSeed =
@@ -552,21 +577,30 @@ async function createServer() {
       const compDirective = hasCompanion
         ? `สร้างตัวละครคู่บทบาทเริ่มต้น 1 คน${compName ? ` โดยใช้ชื่อ "${compName}"` : ' (คิดชื่อที่เข้ากับโลกให้เลย)'}${compGender ? ` เพศ "${compGender}"` : ' (เลือกเพศที่เหมาะสม)'}${compVoiceTone ? ` โทนเสียงพูด (voiceTone) "${compVoiceTone}" (${VOICE_TONE_DIRECTIVES[compVoiceTone]})` : ' พร้อมเลือก voiceTone ที่เข้ากับบุคลิก'} พร้อมออกแบบบทบาท รูปลักษณ์ บุคลิก และอารมณ์เริ่มต้นทั้งหมดให้ครบ`
         : 'ผู้เล่นเลือกเล่นแบบฉายเดี่ยว (Solo Journey) ไม่ต้องสร้างคู่บทบาทเริ่มต้น ให้ companion เป็น null และในฉากเปิดเรื่องตัวเอกต้องเริ่มต้นเพียงลำพัง';
+      const haremBuilderDirective = haremConfig.enabled
+        ? `\n- โหมดฮาเร็ม (Organic Harem): เปิดใช้งาน (โทน ${haremConfig.tone}) · ตัวเอกค่าเริ่มต้น=${proGender} และสมาชิกคู่บทบาทหญิงจะค่อยๆ พบเจอ/สะสมเพิ่มตามเนื้อเรื่อง (ห้ามยัดฮาเร็มเต็มตั้งแต่ฉากเปิด เริ่มเฉพาะฉายเดี่ยวหรือ 1 คู่หูเริ่มต้นตามที่เลือก)`
+        : '';
 
-      const prompt = `คุณคือหัวหน้านักออกแบบโลกและตัวละครอนิเมะ RPG (AI-First World Architect) [Seed #${uniqueSeed}]
-จงออกแบบโลกอนิเมะสวมบทบาทภาษาไทยให้ครบสมบูรณ์ โดยอิงจากข้อมูลหลักที่ผู้เล่นกำหนดดังนี้:
+      const prompt = `คุณคือหัวหน้านักออกแบบโลกและจักรวาลอนิเมะ RPG (AI-First World Architect) [Seed #${uniqueSeed}]
+จงออกแบบโลกอนิเมะสวมบทบาทภาษาไทยที่มี Lore ลุ่มลึก ไม่ซ้ำซาก และเปิดกว้างตามข้อมูลของผู้เล่น:
 - ไอเดียโลก / Prompt: "${promptText}"
-- ขอบเขตที่ผู้เล่นกำหนดเพิ่มเติม: "${boundaries}"
+- สเกลโลกที่ต้องการ: ${getWorldScaleLabelThai(worldScale as 'local' | 'kingdom' | 'planetary' | 'cosmic' | 'multiverse')} (${worldScale})
+- สิ่งที่อยู่นอกโลก / นอกจักรวาล: ${outerWorldConcept || 'ให้ AI คิดตำนานหรือความจริงนอกขอบโลกที่เข้ากับเรื่อง (หรือระบุว่าโลกตัดขาดอย่างมีเหตุผล)'}
+- แนวทางพลัง / ระบบพลังที่ผสม: ${powerTags.length > 0 ? `${powerTags.join(' + ')} (${powerSummary.synergyLabel}: ${powerSummary.synergyConcept})` : 'ออกแบบให้เข้ากับไอเดียโลก (สามารถผสมเวทมนตร์ ลมปราณ พลังอนิเมะ หรือไซไฟได้)'}
+- แนวทางเพิ่มเติม / โทนเรื่อง: "${boundaries}"${universePrompt ? `\n- สไตล์จักรวาลที่ผู้เล่นขอ: "${universePrompt}"` : ''}
+- อิสระเชิงสร้างสรรค์: ${unboundCreativity ? 'Unbound (เปิดกว้าง ไร้ข้อจำกัด สามารถผสมข้ามแนวหรือขยายสู่มิตินอกโลกได้)' : 'Focused (คุมธีมหลักให้แน่น)'}
 - ชื่อตัวเอก (ต้องใช้ชื่อนี้): "${proName}"
 - เพศตัวเอก (ต้องใช้เพศนี้): "${proGender}"
 - เผ่าพันธุ์ตัวเอก: "${proRaceName}"${proVoiceTone ? `\n- โทนเสียงตัวเอก (ต้องใช้ค่านี้): "${proVoiceTone}" (${VOICE_TONE_DIRECTIVES[proVoiceTone]})` : ''}
-- คู่บทบาท: ${compDirective}
+- คู่บทบาท: ${compDirective}${haremBuilderDirective}
 - แนวทางสถานการณ์เปิดฉากสำหรับรอบนี้: "${scenarioSeed}"
+${buildDialogueDirectives(settings, adultProfile.enabled, adultProfile)}
 
 เงื่อนไขสำคัญ:
-1. AI เป็นผู้คิดรายละเอียดทั้งหมดของโลกและตัวละครแทนผู้เล่น ยกเว้นชื่อ เพศ เผ่าพันธุ์ และโทนเสียงที่ผู้เล่นเลือกไว้ห้ามเปลี่ยนแปลง
-2. ตัวเอกให้เริ่มด้วยบทบาท/สายพลังที่เปิดกว้าง และตั้งค่า "persona" เป็น "รอการก่อตัวจากการตัดสินใจของคุณในเรื่อง" ห้ามกำหนดนิสัยตัวเอกตายตัวก่อนเริ่มเล่น
-3. เขียนฉากเปิดเรื่องภาษาไทย 2-3 ย่อหน้า ใช้ *...* สำหรับบรรยาย และ "..." สำหรับบทสนทนา (ให้บทสนทนาของคู่บทบาทสะท้อน voiceTone อย่างชัดเจน)
+1. สร้าง "universePrompt" เฉพาะตัวของจักรวาลนี้ (บรรยายน้ำเสียงการเล่าเรื่อง เอกลักษณ์สังคม กฎลึก และบรรยากาศไม่ให้ซ้ำเรื่องอื่น)
+2. สร้าง "startingLocationPool" จำนวน 4 สถานที่เริ่มต้นที่หลากหลาย (เช่น ย่านเมือง ตลาดมืด ชายแดน สถานที่ลึกลับ หรือวงโคจร) และ "openingHookPool" 4 ปมเริ่มต้นที่ต่างกัน เพื่อใช้สุ่มเปิดฉากใหม่ไม่ซ้ำเดิมในทุกรอบ
+3. ตัวเอกให้ตั้งค่า "persona" เป็น "รอการก่อตัวจากการตัดสินใจของคุณในเรื่อง" ห้ามกำหนดนิสัยตัวเอกตายตัวก่อนเริ่มเล่น
+4. เขียนฉากเปิดเรื่องภาษาไทย 2-3 ย่อหน้า ใช้ *...* สำหรับบรรยาย และ "..." สำหรับบทสนทนา
 
 ตอบเป็น JSON เท่านั้น:
 {
@@ -575,10 +609,15 @@ async function createServer() {
   "tropeCategory": "เลือก 1 ค่าจาก: isekai, action, rofan, scifi",
   "coverKey": "เลือก 1 ค่าที่เข้ากับฉากที่สุดจาก: isekai_plaza, hunter_rooftop, royal_palace, cyberpunk_bar, mystic_shrine",
   "genre": "แนวเรื่องสั้นๆ คั่นด้วย •",
+  "worldScale": "${worldScale}",
+  "outerWorldConcept": "คำอธิบายสิ่งที่อยู่นอกโลก/เบื้องหลังมิติของเรื่องนี้ 1-2 ประโยค",
+  "universePrompt": "คำสั่งบรรยายอัตลักษณ์ น้ำเสียงการเล่าเรื่อง และโครงสร้างเฉพาะของจักรวาลนี้ 2-3 ประโยค",
   "worldRules": "กฎของโลกและบรรยากาศ 1-2 ประโยค",
-  "worldBoundaries": "ขอบเขตสำคัญของโลกนี้",
-  "powerSystem": "ระบบพลังหรือกติกาของโลก",
-  "location": "สถานที่เปิดฉาก",
+  "worldBoundaries": "แนวทางหรือจุดยึดหลักของโลกนี้",
+  "powerSystem": "ระบบพลังหรือการผสมผสานศาสตร์พลังของโลกนี้",
+  "location": "สถานที่เปิดฉากรอบแรก",
+  "startingLocationPool": ["สถานที่เปิดทางเลือก 1", "สถานที่เปิดทางเลือก 2", "สถานที่เปิดทางเลือก 3", "สถานที่เปิดทางเลือก 4"],
+  "openingHookPool": ["ปมเหตุการณ์เริ่มต้น 1", "ปมเหตุการณ์เริ่มต้น 2", "ปมเหตุการณ์เริ่มต้น 3", "ปมเหตุการณ์เริ่มต้น 4"],
   "initialObjective": "เป้าหมายเริ่มต้น",
   "initialItems": ["ไอเทม 1", "ไอเทม 2", "ไอเทม 3"],
   "scenarioTag": "ชื่อสั้นๆ ของสถานการณ์เปิดฉากรอบนี้ (3-6 คำ)",
@@ -643,11 +682,233 @@ async function createServer() {
         parsed.companion = null;
       }
 
+      parsed.worldScale = parsed.worldScale || worldScale;
+      parsed.outerWorldConcept = parsed.outerWorldConcept || outerWorldConcept || undefined;
+      parsed.powerTags = powerTags.length > 0 ? powerTags : undefined;
+      parsed.unboundCreativity = unboundCreativity;
+      parsed.isMature = Boolean(adultProfile.enabled);
+      parsed.adultProfile = adultProfile;
+      parsed.haremConfig = haremConfig;
+
       if (!ALLOWED_SCENE_KEYS.has(String(parsed.coverKey))) {
         parsed.coverKey = 'isekai_plaza';
       }
 
       res.json({ world: parsed, model: result.modelUsed, provider: result.provider });
+    } catch (err) {
+      handleApiError(res, err, ac.signal);
+    }
+  });
+
+  app.post('/api/gemini/storyteller-genesis', async (req, res) => {
+    const ac = createRequestAbortController(res);
+    try {
+      const body = (req.body || {}) as Record<string, unknown>;
+      const settings = (body.settings || {}) as Record<string, unknown>;
+      const input = (body.input || {}) as Record<string, unknown>;
+      const promptText = String(input.promptText || '').trim().slice(0, 2400);
+      if (!promptText) {
+        return res.status(400).json({ error: 'กรุณาพิมพ์บอกเล่าเรื่องราวหรือโลกที่คุณอยากเล่นในแชท' });
+      }
+
+      const genres = Array.isArray(input.genres)
+        ? input.genres.map((g) => String(g).trim()).filter(Boolean).slice(0, 14)
+        : [];
+      const worldScale = String(input.worldScale || 'multiverse').slice(0, 40);
+      const outerWorldConcept = String(input.outerWorldConcept || '').trim().slice(0, 600);
+      const powerSystems = Array.isArray(input.powerSystems)
+        ? input.powerSystems.map((p) => String(p).trim()).filter(Boolean).slice(0, 14)
+        : [];
+      const powerSummary = buildCrossPowerSummary(powerSystems);
+      const adultProfile = normalizeAdultProfile(
+        input.adultProfile as Record<string, unknown> | undefined,
+        Boolean((input.adultProfile as Record<string, unknown> | undefined)?.enabled),
+      );
+      const effectiveAdult = resolveEffectiveAdultProfile({
+        sessionMature: adultProfile.enabled,
+        sessionProfile: adultProfile,
+        contentFilter: String(settings.contentFilter || 'all'),
+      });
+      const haremEnabled = Boolean(input.haremEnabled) || genres.some((g) => /harem|ฮาเร็ม/i.test(g));
+      const haremTone =
+        input.haremTone === 'adult' && settings.contentFilter !== 'sfw'
+          ? 'adult'
+          : input.haremTone === 'dramatic'
+            ? 'dramatic'
+            : 'romantic';
+      const proNameHint = String(input.protagonistName || '').trim().slice(0, 60);
+      const proGenderHint =
+        String(input.protagonistGender || '').trim().slice(0, 20) || (haremEnabled ? 'ชาย' : '');
+      const companionMode =
+        input.companionMode === 'solo' || input.companionMode === 'companion'
+          ? input.companionMode
+          : 'auto';
+      const companionNote = String(input.companionNote || '').trim().slice(0, 300);
+
+      const genesisSeed = Math.floor(Math.random() * 999999) + 100000;
+      const scenarioAngle =
+        OPENING_SCENARIO_SEEDS[Math.floor(Math.random() * OPENING_SCENARIO_SEEDS.length)];
+
+      const companionDirective =
+        companionMode === 'solo'
+          ? 'ผู้เล่นต้องการเล่นแบบฉายเดี่ยว (Solo): ให้ companion เป็น null และเริ่มฉากแรกตัวคนเดียว (อาจมี NPC รอบฉากได้)'
+          : companionMode === 'companion'
+            ? `ผู้เล่นต้องการมีคู่บทบาทเริ่มต้น: สร้าง companion 1 คนอย่างมีมิติ${haremEnabled ? ' (เน้นคู่บทบาทหญิงที่เสน่ห์โดดเด่น เป็นคนแรกของเส้นทางฮาเร็ม)' : ''}${companionNote ? ` (คำขอเพิ่มเติม: "${companionNote}")` : ''}`
+            : `ให้วิเคราะห์จากข้อความผู้เล่น: ถ้าเรื่องราวเหมาะกับการมีตัวละครหลักอีกคนอยู่ข้างๆ/ปะทะตั้งแต่ต้นให้สร้าง companion 1 คน${haremEnabled ? ' (หากเป็นฮาเร็ม ให้เริ่มจากตัวเอกคนเดียวหรือมีคู่หูหญิงคนแรกเพียง 1 คนก่อน แล้วค่อยสะสมตัวละครหญิงเพิ่มทีหลังในเรื่อง)' : ''} แต่ถ้าเหมาะกับการเปิดฉากคนเดียวให้เป็น null`;
+      const haremGenesisNote = haremEnabled
+        ? `\n- โหมดฮาเร็ม (Organic Multi-Heroine Harem · โทน ${haremTone}): เปิดใช้งาน! เน้นตัวเอกชายกับเหล่าคู่บทบาทหญิงต่างบุคลิก (เช่น ซึนเดเระ คูลเดเระ พี่สาวเย้ายวน คุณหนู ฯลฯ) แต่ในฉากเปิดเรื่องต้องเริ่มอย่างเป็นธรรมชาติ (ฉายเดี่ยว หรือ คู่หู 1 คนเท่านั้น) ห้ามโยนผู้หญิงหลายคนเข้ามารุมรักตั้งแต่บรรทัดแรก`
+        : '';
+
+      const prompt = `คุณคือ "Storyteller Fantasy Architect" [Seed #${genesisSeed}]
+ภารกิจ: ผู้เล่นกำลังเริ่มต้นเรื่องราวบนผืนผ้าใบเปล่าที่ไม่มีข้อจำกัดใดๆ และเพิ่งพิมพ์ความต้องการของโลก/เนื้อเรื่องเข้ามาในแชท จงสร้างโลก ตัวตน จักรวาล และฉากเปิดเรื่องแรกที่สอดคล้องกับสิ่งที่ผู้เล่นบรรยาย 100% พร้อมสุ่มเหตุการณ์ต่อยอดอย่างสร้างสรรค์!
+
+คำบรรยายความต้องการของผู้เล่นในแชท:
+"${promptText}"
+
+พารามิเตอร์ที่ผู้เล่นกดเลือกประกอบ:
+- แนวเรื่องที่ผสม: ${genres.length > 0 ? genres.join(' • ') : 'อ้างอิงจากคำบรรยายในแชทอย่างอิสระ'}
+- สเกลโลก: ${getWorldScaleLabelThai(worldScale as 'local' | 'kingdom' | 'planetary' | 'cosmic' | 'multiverse')} (${worldScale})
+- สิ่งที่อยู่นอกโลก / นอกจักรวาล: ${outerWorldConcept || 'ตีความหรือขยายความจากคำขอของผู้เล่นได้เลย (หรือกำหนดปริศนานอกโลกให้ชวนค้นหา)'}
+- ระบบพลังที่ผสม: ${powerSystems.length > 0 ? `${powerSystems.join(' + ')} (ซินเนอร์จี: ${powerSummary.synergyLabel})` : 'ตีความตามคำขอในแชท (เช่น เวทมนตร์ ลมปราณ พลังอนิเมะ ระบบ ไซไฟ หรือไม่มีพลัง)'}
+- ข้อมูลตัวเอกเบื้องต้น: ชื่อ=${proNameHint || 'ดึงจากแชท หรือตั้งให้เหมาะกับโลก'}, เพศ=${proGenderHint || 'ดึงจากแชท หรือเลือกที่เหมาะสม'}
+- คู่บทบาท: ${companionDirective}${haremGenesisNote}
+- มุมเหตุการณ์สุ่มเสริม: "${scenarioAngle}"
+${buildDialogueDirectives(settings, effectiveAdult.enabled, effectiveAdult)}
+
+หลักการสำคัญของ Storyteller Fantasy:
+1. ห้ามปิดกั้นหรือเปลี่ยนแนวที่ผู้เล่นขอ — ถ้าขอ Dark Fantasy ความรุนแรง ทาส ชนชั้นกดขี่ พลังอนิเมะ ลมปราณ นอกจักรวาล หรือบรรยากาศผู้ใหญ่ 18+ ให้จัดวางเป็นโครงสร้างโลกจริงทันที (ภายใต้กรอบความเหมาะสมของผู้ใหญ่ที่ยินยอม)
+2. ตั้งค่า "unboundCreativity": true เพื่อเปิดทางให้เรื่องขยายสเกลและผสมพลังได้ไม่จำกัดตลอดทั้งเกม
+3. เขียนฉากเปิดเรื่องภาษาไทย 2-3 ย่อหน้า ใช้ *...* บรรยาย และ "..." สำหรับคำพูด โดยให้เหตุการณ์เชื่อมต่อทันทีจากสิ่งที่ผู้เล่นเล่า
+
+ตอบเป็น JSON เท่านั้น:
+{
+  "world": {
+    "title": "ชื่อเรื่องที่ทรงพลังและตรงกับสิ่งที่ผู้เล่นบรรยาย",
+    "synopsis": "คำโปรย 1-2 ประโยค",
+    "tropeCategory": "เลือก 1 ค่าจาก: isekai, action, rofan, scifi",
+    "coverKey": "เลือก 1 ค่าจาก: isekai_plaza, hunter_rooftop, royal_palace, cyberpunk_bar, mystic_shrine",
+    "genre": "แนวเรื่องผสม คั่นด้วย •",
+    "worldScale": "${worldScale}",
+    "outerWorldConcept": "สิ่งที่อยู่นอกโลก/เบื้องหลังมิติของเรื่องนี้",
+    "universePrompt": "สไตล์ น้ำเสียง และอัตลักษณ์การเล่าเรื่องเฉพาะของจักรวาลนี้",
+    "worldRules": "กฎหลักของโลก 1-2 ประโยค",
+    "worldBoundaries": "แนวทางสร้างสรรค์อิสระที่ยึดแก่นเรื่องตามผู้เล่น",
+    "powerSystem": "ระบบพลังที่ผู้เล่นขอหรือผสมผสาน",
+    "location": "สถานที่เปิดฉากแรกแบบเฉพาะเจาะจง",
+    "startingLocationPool": ["สถานที่ 1", "สถานที่ 2", "สถานที่ 3", "สถานที่ 4"],
+    "openingHookPool": ["ปมเหตุการณ์ 1", "ปมเหตุการณ์ 2", "ปมเหตุการณ์ 3", "ปมเหตุการณ์ 4"],
+    "initialObjective": "เป้าหมายแรกที่ท้าทายและสมจริง",
+    "initialItems": ["ไอเทมติดตัว 1", "ไอเทมติดตัว 2", "ไอเทมติดตัว 3"],
+    "protagonist": {
+      "name": "${proNameHint || 'ชื่อตัวเอก'}",
+      "gender": "${proGenderHint || 'ชาย|หญิง|ไม่ระบุ'}",
+      "raceName": "เผ่าพันธุ์ที่ตรงกับเรื่อง",
+      "role": "สถานะ/สายพลัง/อาชีพเริ่มต้นตามที่ผู้เล่นเล่า (เช่น ทาสหลบหนี, จอมยุทธ์, จอมเวท, นักเดินทางนอกพิภพ)",
+      "appearance": "รูปลักษณ์และเครื่องแต่งกายที่เข้ากับบทบาทและบรรยากาศ",
+      "persona": "รอการก่อตัวจากการตัดสินใจของคุณในเรื่อง",
+      "voiceTone": "เลือก 1 ค่า: tsundere|kuudere|genki|ojousama|ara_ara|stoic|playful|melancholic|dramatic|neutral"
+    },
+    "companion": null,
+    "worldMeters": [
+      { "id": "story_chaos", "label": "ชื่อค่าติดตามหลักที่ 1", "value": 30, "min": 0, "max": 100, "tone": "rose" },
+      { "id": "world_resonance", "label": "ชื่อค่าติดตามหลักที่ 2", "value": 25, "min": 0, "max": 100, "tone": "sky" }
+    ]
+  },
+  "opening": {
+    "scenarioTag": "ชื่อฉากเปิด 3-6 คำ",
+    "location": "สถานที่เปิดฉากและช่วงเวลา",
+    "mood": "อารมณ์บรรยากาศ 1-3 คำ",
+    "emotion": "blush|warm|angry|action|shock|sad|smirk|mystery|neutral",
+    "objective": "เป้าหมายเฉพาะหน้า",
+    "openingNarration": "บทบรรยายและบทสนทนาเปิดฉาก 2-3 ย่อหน้า ใช้ *...* และ \\"...\\"",
+    "suggestedActions": [
+      { "emoji": "🔥", "emotionTag": "ดุดัน · เด็ดขาด", "emotionTone": "action", "text": "*การกระทำ* \\"คำพูด\\"", "linkedStat": "str" },
+      { "emoji": "🔍", "emotionTag": "ระวังตัว · วิเคราะห์", "emotionTone": "mystery", "text": "*การกระทำ* \\"คำพูด\\"", "linkedStat": "int" },
+      { "emoji": "💬", "emotionTag": "เจรจา · ชิงไหวพริบ", "emotionTone": "smirk", "text": "*การกระทำ* \\"คำพูด\\"", "linkedStat": "cha" }
+    ]
+  }
+}`;
+
+      const result = await generateFreeAiText({
+        settings,
+        depth: 'medium',
+        prompt,
+        jsonMode: true,
+        signal: ac.signal,
+      });
+
+      const parsed = extractJsonObject(result.text);
+      const rawWorld = (parsed?.world || parsed) as Record<string, unknown> | null;
+      const rawOpening = (parsed?.opening || parsed) as Record<string, unknown> | null;
+      if (!rawWorld || !rawOpening || !rawOpening.openingNarration) {
+        return res.status(502).json({ error: 'AI ไม่สามารถสังเคราะห์โลก Storyteller Fantasy ได้ กรุณาลองอีกครั้ง' });
+      }
+
+      const rawPro = (rawWorld.protagonist || {}) as Record<string, unknown>;
+      const resolvedProTone = VOICE_TONE_DIRECTIVES[String(rawPro.voiceTone || '').toLowerCase()]
+        ? String(rawPro.voiceTone).toLowerCase()
+        : 'neutral';
+
+      let resolvedComp: Record<string, unknown> | null = null;
+      if (
+        companionMode !== 'solo' &&
+        rawWorld.companion &&
+        typeof rawWorld.companion === 'object'
+      ) {
+        const rc = rawWorld.companion as Record<string, unknown>;
+        resolvedComp = {
+          ...rc,
+          name: String(rc.name || 'พันธมิตรนิรนาม'),
+          gender: String(rc.gender || 'ไม่ระบุ'),
+          voiceTone: VOICE_TONE_DIRECTIVES[String(rc.voiceTone || '').toLowerCase()]
+            ? String(rc.voiceTone).toLowerCase()
+            : 'neutral',
+        };
+      }
+
+      const finalWorld: Record<string, unknown> = {
+        ...rawWorld,
+        id: `storyteller-${Date.now()}`,
+        badge: effectiveAdult.enabled ? 'STORYTELLER · 18+' : 'STORYTELLER FANTASY',
+        isCustom: true,
+        isSandbox: true,
+        isStorytellerBlank: false,
+        unboundCreativity: true,
+        isMature: effectiveAdult.enabled,
+        adultProfile: effectiveAdult,
+        hasCompanion: Boolean(resolvedComp),
+        haremConfig: {
+          enabled: haremEnabled,
+          progressionMode: resolvedComp ? 'organic_duo' : 'organic_solo',
+          castPreference: 'male_pro_multi_heroine',
+          tone: haremTone,
+        },
+        worldScale: rawWorld.worldScale || worldScale,
+        outerWorldConcept: rawWorld.outerWorldConcept || outerWorldConcept || undefined,
+        powerTags: powerSystems.length > 0 ? powerSystems : undefined,
+        toneTags: genres.length > 0 ? genres : undefined,
+        coverKey: ALLOWED_SCENE_KEYS.has(String(rawWorld.coverKey))
+          ? rawWorld.coverKey
+          : 'mystic_shrine',
+        protagonist: {
+          ...rawPro,
+          name: proNameHint || String(rawPro.name || 'ผู้กำหนดชะตา'),
+          gender: proGenderHint || String(rawPro.gender || 'ไม่ระบุ'),
+          persona: 'รอการก่อตัวจากการตัดสินใจของคุณในเรื่อง',
+          voiceTone: resolvedProTone,
+        },
+        companion: resolvedComp,
+      };
+
+      res.json({
+        world: finalWorld,
+        opening: {
+          ...rawOpening,
+          engineLabel: `STORYTELLER GENESIS · ${buildEngineLabel(result.provider, result.modelUsed)}`,
+          provider: result.provider,
+          modelUsed: result.modelUsed,
+        },
+      });
     } catch (err) {
       handleApiError(res, err, ac.signal);
     }
@@ -668,22 +929,58 @@ async function createServer() {
       const runSeed = Math.floor(Math.random() * 999999) + 100000;
       const scenarioAngle =
         OPENING_SCENARIO_SEEDS[Math.floor(Math.random() * OPENING_SCENARIO_SEEDS.length)];
+
+      const locationPool = Array.isArray(world.startingLocationPool)
+        ? world.startingLocationPool.map((l) => String(l).trim()).filter(Boolean)
+        : [];
+      const rolledLocation =
+        locationPool.length > 0
+          ? locationPool[Math.floor(Math.random() * locationPool.length)]
+          : String(world.location || 'พื้นที่เริ่มต้นของโลก');
+
+      const hookPool = Array.isArray(world.openingHookPool)
+        ? world.openingHookPool.map((h) => String(h).trim()).filter(Boolean)
+        : [];
+      const rolledHook =
+        hookPool.length > 0 ? hookPool[Math.floor(Math.random() * hookPool.length)] : '';
+
+      const effectiveAdult = resolveEffectiveAdultProfile({
+        sessionMature: Boolean((body.adultProfile as Record<string, unknown> | undefined)?.enabled),
+        sessionProfile: body.adultProfile as Record<string, unknown> | undefined,
+        worldMature: Boolean(world.isMature),
+        worldProfile: world.adultProfile as Record<string, unknown> | undefined,
+        contentFilter: String(settings.contentFilter || 'all'),
+      });
+      const unboundCreativity = Boolean(world.unboundCreativity || world.isStorytellerBlank);
+
       const pro = (world.protagonist || {}) as Record<string, unknown>;
       const hasComp =
         world.hasCompanion !== false &&
         Boolean(world.companion && (world.companion as Record<string, unknown>).name);
       const comp = hasComp ? (world.companion as Record<string, unknown>) : null;
 
-      const prompt = `คุณคือผู้กำกับฉากเปิดเรื่องอนิเมะ RPG ของ "Novus Luminum" [New Run Seed #${runSeed}]
-ภารกิจ: สร้าง "สถานการณ์เปิดฉากและบทสนทนาใหม่ทั้งหมด" สำหรับการเริ่มเล่นรอบใหม่ของโลกนี้ โดยต้องแตกต่างจากรอบก่อนๆ อย่างชัดเจน แต่ยังอยู่ภายใต้ขอบเขตและกฎของโลกนี้อย่างเคร่งครัด!
+      const powerTags = Array.isArray(world.powerTags)
+        ? world.powerTags.map((p) => String(p).trim()).filter(Boolean)
+        : [];
+      const powerSummary = buildCrossPowerSummary(powerTags);
+      const haremConfig = normalizeHaremConfig(
+        world.haremConfig as Record<string, unknown> | undefined,
+        Boolean((world.haremConfig as Record<string, unknown> | undefined)?.enabled),
+      );
 
-ข้อมูลและขอบเขตของโลก:
+      const prompt = `คุณคือผู้กำกับฉากเปิดเรื่องอนิเมะ RPG ของ "Novus Luminum" [New Run Seed #${runSeed}]
+ภารกิจ: สร้าง "สถานการณ์เปิดฉาก สถานที่เริ่มต้น และปมเหตุการณ์ใหม่ทั้งหมด" สำหรับการเริ่มเล่นรอบใหม่ของโลกนี้ โดยต้องแตกต่างจากรอบก่อนๆ อย่างชัดเจน ไม่ใช้บทพูดหรือเหตุการณ์เดิมซ้ำซาก!
+
+ข้อมูลและอัตลักษณ์เฉพาะตัวของจักรวาลนี้:
 - ชื่อโลก: ${world.title}
 - แนวเรื่อง: ${world.genre || 'Anime RPG'}
+- สเกลโลก: ${getWorldScaleLabelThai(world.worldScale as 'local' | 'kingdom' | 'planetary' | 'cosmic' | 'multiverse' | undefined)}
+${world.universePrompt ? `- อัตลักษณ์และน้ำเสียงเฉพาะของจักรวาล: ${world.universePrompt}` : ''}
+${world.outerWorldConcept ? `- สิ่งที่อยู่นอกโลก/เบื้องหลังมิติ: ${world.outerWorldConcept}` : ''}
 - กฎของโลก: ${world.worldRules || 'ยึดความสมเหตุสมผลตามธีมโลก'}
-- ขอบเขตของโลก (ห้ามหลุดกรอบนี้เด็ดขาด): ${world.worldBoundaries || world.worldRules || world.genre}
-- ระบบพลัง: ${world.powerSystem || 'ตามบริบทของโลก'}
-- สถานที่หลักอ้างอิง: ${world.location || 'พื้นที่เริ่มต้นของโลก'}
+- ${unboundCreativity ? 'แนวทางอิสระไร้กรอบ (สามารถพลิกแพลงเหตุการณ์หรือเชื่อมโยงมิติภายนอกได้อย่างสร้างสรรค์)' : 'กรอบบรรยากาศของโลก'}: ${world.worldBoundaries || world.worldRules || world.genre}
+- ระบบพลัง: ${world.powerSystem || 'ตามบริบทของโลก'}${powerTags.length > 0 ? ` | ผสานศาสตร์: ${powerSummary.synergyLabel}` : ''}
+${haremConfig.enabled ? `- โหมดฮาเร็มเปิดอยู่ (โทน ${haremConfig.tone}): เริ่มเรื่องตามสถานะปัจจุบันอย่างเป็นธรรมชาติแล้วค่อยต่อยอดพบสมาชิกใหม่ระหว่างเรื่อง` : ''}
 
 ตัวเอก (ผู้เล่น):
 - ชื่อ: ${pro.name || 'ตัวเอก'}
@@ -695,15 +992,17 @@ async function createServer() {
 คู่บทบาทเริ่มต้น:
 ${comp ? `- ชื่อ: ${comp.name} (เพศ: ${comp.gender || 'ไม่ระบุ'}) | บทบาท: ${comp.role || ''} | บุคลิก: ${comp.personality || ''} | รูปลักษณ์: ${comp.appearance || ''}\n- โทนเสียงพูดบังคับ (Voice Tone): ${String(comp.voiceTone || 'neutral')} — ${getVoiceToneDirective(comp.voiceTone)} (ต้องสะท้อนสไตล์นี้ในบทสนทนา "..." อย่างชัดเจน!)` : '- ไม่มีคู่บทบาทเริ่มต้น (โหมดฉายเดี่ยว Solo Journey — ห้ามบังคับให้มีคู่หูประจำตัว แต่สามารถมีบรรยากาศผู้คนรอบข้างหรือเหตุการณ์ปริศนาได้)'}
 
-โจทย์ความแตกต่างของรอบนี้:
+โจทย์ความแตกต่างของรอบนี้ (ต้องนำมาใช้จริง):
+- สถานที่สุ่มสำหรับรอบนี้: "${rolledLocation}" (สามารถปรับรายละเอียดสภาพแวดล้อม/เวลาให้สดใหม่ได้)
+${rolledHook ? `- ปมเฉพาะตัวสำหรับรอบนี้: "${rolledHook}"` : ''}
 - มุมมองเหตุการณ์ที่ต้องสุ่มใช้รอบนี้: "${scenarioAngle}"
-${previousSnippet ? `- ห้ามซ้ำกับฉากเปิดรอบก่อนหน้านี้เด็ดขาด: "${previousSnippet}"` : ''}
-${buildDialogueDirectives(settings, Boolean(world.isMature))}
+${previousSnippet ? `- ห้ามซ้ำสถานที่และเหตุการณ์กับฉากเปิดรอบก่อนหน้านี้เด็ดขาด: "${previousSnippet}"` : ''}
+${buildDialogueDirectives(settings, effectiveAdult.enabled, effectiveAdult)}
 
 ตอบเป็น JSON เท่านั้น:
 {
   "scenarioTag": "ชื่อฉากเปิดสั้นๆ เฉพาะรอบนี้ (3-6 คำ)",
-  "location": "สถานที่เปิดฉากและช่วงเวลาเฉพาะรอบนี้ (ต้องเข้ากับโลกและขอบเขต)",
+  "location": "สถานที่เปิดฉากและช่วงเวลาเฉพาะรอบนี้",
   "mood": "อารมณ์บรรยากาศเริ่มต้น 1-3 คำ",
   "emotion": "เลือก 1 ค่าจาก: blush, warm, angry, action, shock, sad, smirk, mystery, neutral",
   "objective": "เป้าหมายเฉพาะหน้าของฉากเปิดรอบนี้",
@@ -1011,9 +1310,6 @@ ${buildDialogueDirectives(settings, Boolean(world.isMature))}
     };
 
     try {
-      if (mode === 'offline') {
-        throw new Error('OFFLINE_MODE_REQUESTED');
-      }
       const configured = getConfiguredProviders();
       if (configured.length === 0) {
         throw new Error('NO_CONFIGURED_AI_PROVIDERS');
@@ -1064,7 +1360,11 @@ ${buildDialogueDirectives(settings, Boolean(world.isMature))}
         return;
       }
       const payload = resolveApiErrorPayload(err);
-      console.error('[Novus Luminum Stream Error]', payload.code, payload.detail || payload.error);
+      if (payload.code === 'MISSING_API_KEY') {
+        console.warn('[Novus Luminum Stream Notice]', payload.code, payload.detail || payload.error);
+      } else {
+        console.error('[Novus Luminum Stream Error]', payload.code, payload.detail || payload.error);
+      }
       sendSse('error', payload);
       res.end();
     }

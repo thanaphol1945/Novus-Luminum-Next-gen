@@ -215,3 +215,31 @@ test('normalizeSaveSlots and normalizePlayHistoryList drop invalid entries and n
   ]);
   assert.equal(hist.length, 1);
 });
+
+test('createInitialSession & normalizeSession preserve Storyteller Fantasy, starting pools, and multi-axis adultProfile', async () => {
+  const { STORYTELLER_FANTASY_WORLD } = await import('../data/presets');
+  const storytellerSess = createInitialSession(STORYTELLER_FANTASY_WORLD);
+  assert.equal(storytellerSess.storytellerPendingSetup, true);
+  assert.equal(storytellerSess.world.isStorytellerBlank, true);
+  assert.equal(storytellerSess.world.worldScale, 'multiverse');
+
+  const normalizedStoryteller = normalizeSession({
+    ...storytellerSess,
+    matureMode: true,
+    adultProfile: {
+      enabled: true,
+      violence: true,
+      oppression: true,
+      sensual: false,
+      psychological: true,
+      intensity: 'extreme',
+    },
+  });
+
+  assert.equal(normalizedStoryteller.storytellerPendingSetup, true);
+  assert.equal(normalizedStoryteller.adultProfile?.enabled, true);
+  assert.equal(normalizedStoryteller.adultProfile?.sensual, false);
+  assert.equal(normalizedStoryteller.adultProfile?.intensity, 'extreme');
+  assert.ok((PRESET_WORLDS[0].startingLocationPool?.length || 0) >= 3);
+  assert.ok((PRESET_WORLDS[0].openingHookPool?.length || 0) >= 3);
+});

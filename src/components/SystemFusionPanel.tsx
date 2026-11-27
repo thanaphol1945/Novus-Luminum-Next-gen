@@ -1,5 +1,6 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { ArrowUpCircle, Dices, Flame, Sparkles, Trophy, Zap } from 'lucide-react';
+import { synthesizeCrossDisciplineFusion } from '../utils/genrePowerEncyclopedia';
 import {
   checkSkillEvolutionEligibility,
   getOverallStatRank,
@@ -55,6 +56,14 @@ export const SystemFusionPanel: React.FC<SystemFusionPanelProps> = ({
 
   const canFuse =
     session.rpg.skills.length >= 2 && skillA && skillB && skillA !== skillB;
+
+  const fusionPreview = useMemo(() => {
+    if (!canFuse) return null;
+    const objA = session.rpg.skills.find((s) => s.id === skillA);
+    const objB = session.rpg.skills.find((s) => s.id === skillB);
+    if (!objA || !objB) return null;
+    return synthesizeCrossDisciplineFusion(objA, objB);
+  }, [canFuse, session.rpg.skills, skillA, skillB]);
 
   return (
     <div className="space-y-6">
@@ -134,6 +143,12 @@ export const SystemFusionPanel: React.FC<SystemFusionPanelProps> = ({
                         {skill.evolutionStage || 'Basic'} · {skill.mpCost} MP
                       </span>
                     </div>
+                    {(skill.powerOrigin || skill.isCrossDiscipline) && (
+                      <div className="text-[11px] text-sky-300/90">
+                        {skill.isCrossDiscipline ? 'ผสานข้ามศาสตร์' : 'สายพลัง'}:{' '}
+                        {skill.powerOrigin || 'เฉพาะทาง'}
+                      </div>
+                    )}
                     <p className="text-xs text-slate-300 leading-relaxed">{skill.description}</p>
 
                     <div className="space-y-1 pt-1">
@@ -278,6 +293,31 @@ export const SystemFusionPanel: React.FC<SystemFusionPanelProps> = ({
               </div>
             </div>
 
+            {fusionPreview && (
+              <div
+                className={`rounded-lg border px-3 py-2 text-[11px] space-y-1 ${
+                  fusionPreview.isCrossDiscipline
+                    ? 'bg-amber-500/10 border-amber-400/40 text-amber-100'
+                    : 'bg-white/5 border-white/10 text-slate-200'
+                }`}
+              >
+                <div className="flex flex-wrap items-center justify-between gap-1.5 font-semibold">
+                  <span>
+                    {fusionPreview.isCrossDiscipline
+                      ? `✦ ผสานข้ามศาสตร์: ${fusionPreview.synergyTitle}`
+                      : fusionPreview.synergyTitle}
+                  </span>
+                  <span className="font-mono tabular-nums text-emerald-300">
+                    {fusionPreview.isCrossDiscipline ? 'MP -35%' : 'MP -28%'} ·{' '}
+                    {fusionPreview.skill.mpCost} MP
+                  </span>
+                </div>
+                <div className="text-slate-300 truncate">
+                  ผลลัพธ์: {fusionPreview.skill.name} ({fusionPreview.skill.tier})
+                </div>
+              </div>
+            )}
+
             <button
               type="button"
               disabled={!canFuse}
@@ -287,10 +327,14 @@ export const SystemFusionPanel: React.FC<SystemFusionPanelProps> = ({
               className="w-full inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-xl bg-[var(--nl-accent)] hover:bg-[var(--nl-accent-hover)] text-xs font-semibold text-white disabled:opacity-45 transition-colors"
             >
               <Flame className="w-3.5 h-3.5" />
-              <span>หลอมรวมเป็นสกิลระดับ Awakened</span>
+              <span>
+                {fusionPreview?.isCrossDiscipline
+                  ? 'หลอมรวมข้ามศาสตร์เป็นสกิล Awakening'
+                  : 'หลอมรวมเป็นสกิลระดับ Awakened'}
+              </span>
             </button>
             <p className="text-[11px] text-slate-400">
-              หลอมรวม 2 สกิลเพื่อสร้างสกิลใหม่ที่สืบทอดระดับ Mastery และลดการใช้ MP
+              หลอมรวม 2 สกิลเพื่อสืบทอด Mastery · หากต่างศาสตร์พลังจะปลดล็อกโบนัสผสานข้ามศาสตร์และลด MP 35%
             </p>
           </div>
         </div>

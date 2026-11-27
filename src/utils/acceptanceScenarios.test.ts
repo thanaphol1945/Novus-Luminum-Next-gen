@@ -41,23 +41,21 @@ import {
 import { createInitialWorldClock, formatWorldClockThai } from './worldClock/worldClock';
 import { runWorldTick } from './worldTick/worldTick';
 
-test('AT1: Offline mode supports full zero-cost world opening, turns, economy & politics without remote APIs', async () => {
+test('AT1: Free AI primary execution supports dynamic opening, economy & politics cleanly', async () => {
   const manager = new AiRequestManager(2, 10_000);
   const world = PRESET_WORLDS[0];
   let remoteCalled = false;
 
   const execRes = await manager.execute({
-    mode: 'offline',
-    aiEnabled: false,
+    mode: 'auto',
     remoteCall: async () => {
       remoteCalled = true;
-      throw new Error('Should not hit network in offline mode');
+      return generateLocalDynamicOpening(world);
     },
-    offlineFallback: () => generateLocalDynamicOpening(world),
   });
 
-  assert.equal(remoteCalled, false);
-  assert.equal(execRes.source, 'offline');
+  assert.equal(remoteCalled, true);
+  assert.equal(execRes.source, 'gemini');
   assert.ok(execRes.data.openingNarration.length > 20);
 
   const session = createInitialSession(world);
@@ -81,7 +79,7 @@ test('AT1: Offline mode supports full zero-cost world opening, turns, economy & 
   assert.equal(pol.ok, true);
 });
 
-test('AT2: 429 quota error enters cooldown immediately without retry loops and preserves zero-cost free-tier models only', async () => {
+test('AT2: 429 quota error propagates without silent offline fallback and preserves zero-cost free-tier models only', async () => {
   assert.ok(ALLOWED_FREE_MODELS.has(DEFAULT_FREE_MODEL));
   assert.ok(ALLOWED_FREE_MODELS.has(FALLBACK_FREE_MODEL));
   assert.ok(ALLOWED_FREE_MODELS.size >= 5);
@@ -96,50 +94,48 @@ test('AT2: 429 quota error enters cooldown immediately without retry loops and p
   ]) {
     assert.equal(ALLOWED_FREE_MODELS.has(paidOrDeprecated), false);
   }
-  assert.equal(resolveFreeAiMode('community'), 'offline');
+  assert.equal(resolveFreeAiMode('community'), 'auto');
+  assert.equal(resolveFreeAiMode('offline'), 'auto');
   assert.equal(resolveFreeAiMode('hybrid'), 'auto');
-  assert.equal(resolveNormalizedFreeMode({ aiEnabled: false, freeAiMode: 'auto' }), 'offline');
+  assert.equal(resolveNormalizedFreeMode({ aiEnabled: false, freeAiMode: 'auto' }), 'auto');
 
   const manager = new AiRequestManager(2, 10_000);
   let calls = 0;
 
-  const first = await manager.execute({
-    mode: 'auto',
-    aiEnabled: true,
-    remoteCall: async () => {
-      calls += 1;
-      const err = new Error('RESOURCE_EXHAUSTED 429') as Error & {
-        status?: number;
-        code?: string;
-        retryAfterMs?: number;
-      };
-      err.status = 429;
-      err.code = 'RATE_LIMITED';
-      err.retryAfterMs = 60_000;
-      throw err;
-    },
-    offlineFallback: () => 'offline-fallback-1',
-  });
+  await assert.rejects(
+    () =>
+      manager.execute({
+        mode: 'auto',
+        remoteCall: async () => {
+          calls += 1;
+          const err = new Error('RESOURCE_EXHAUSTED 429') as Error & {
+            status?: number;
+            code?: string;
+            retryAfterMs?: number;
+          };
+          err.status = 429;
+          err.code = 'RATE_LIMITED';
+          err.retryAfterMs = 60_000;
+          throw err;
+        },
+      }),
+    /RESOURCE_EXHAUSTED 429/,
+  );
 
   assert.equal(calls, 1);
-  assert.equal(first.source, 'offline');
-  assert.equal(first.data, 'offline-fallback-1');
   assert.equal(manager.isCooldownActive(), true);
 
-  const second = await manager.execute({
+  const retryRes = await manager.execute({
     mode: 'auto',
-    aiEnabled: true,
     remoteCall: async () => {
       calls += 1;
       return 'remote-ok';
     },
-    offlineFallback: () => 'offline-fallback-2',
   });
 
-  // Must not retry remote while in cooldown
-  assert.equal(calls, 1);
-  assert.equal(second.source, 'offline');
-  assert.equal(second.data, 'offline-fallback-2');
+  assert.equal(calls, 2);
+  assert.equal(retryRes.source, 'gemini');
+  assert.equal(retryRes.data, 'remote-ok');
 });
 
 test('AT3: Living NPCs maintain schedules, goals, and autonomous NPC-to-NPC interactions', () => {

@@ -144,25 +144,18 @@ export function resolveApiErrorPayload(err: unknown): ApiErrorPayload {
   const safeMsg = redactApiKeys(rawMsg);
   const summary = formatAiErrorSummary(err, 220);
 
-  if (safeMsg === 'OFFLINE_MODE_REQUESTED') {
-    return {
-      status: 503,
-      error: 'กำลังใช้งาน Offline Template Engine ตามที่ตั้งค่าไว้',
-      code: 'OFFLINE_MODE',
-    };
-  }
   if (safeMsg === 'NO_CONFIGURED_AI_PROVIDERS' || safeMsg === 'MISSING_GEMINI_API_KEY') {
     return {
       status: 503,
-      error: 'ยังไม่ได้ตั้งค่าคีย์ Free AI บนเซิร์ฟเวอร์ ระบบจะสลับไปใช้ Offline Narrative Engine อัตโนมัติ',
+      error: 'ยังไม่ได้ตั้งค่า API Key ของ AI ฟรีบนเซิร์ฟเวอร์ กรุณาตั้งค่า GEMINI_API_KEY ใน Settings > Secrets',
       code: 'MISSING_API_KEY',
     };
   }
-  if (safeMsg === 'ALL_PROVIDERS_COOLDOWN') {
+  if (safeMsg === 'ALL_PROVIDERS_COOLDOWN' || safeMsg === 'GEMINI_QUOTA_COOLDOWN_ACTIVE') {
     return {
       status: 429,
       error:
-        'โมเดล Free Tier ทุกตัวที่ตั้งค่าไว้อยู่ในช่วง Cooldown ชั่วคราว ระบบจะเล่นต่อผ่าน Offline Engine อัตโนมัติ',
+        'โมเดล Free Tier ที่ตั้งค่าไว้อยู่ในช่วง Cooldown ชั่วคราว กรุณารอสักครู่หรือกด "รีเฟรช / ล้าง Cooldown" แล้วลองใหม่',
       code: 'RATE_LIMITED',
       retryAfterMs: 60_000,
     };
@@ -170,8 +163,7 @@ export function resolveApiErrorPayload(err: unknown): ApiErrorPayload {
   if (/free tier is not available/i.test(safeMsg)) {
     return {
       status: 403,
-      error:
-        'โปรเจกต์ของ API Key นี้ยังไม่ได้เปิดใช้งาน Free Tier ระบบจะเล่นต่อผ่าน Offline Engine อัตโนมัติ',
+      error: 'โปรเจกต์ของ API Key นี้ยังไม่ได้เปิดใช้งาน Free Tier กรุณาตรวจสอบใน Settings > Secrets',
       code: 'FREE_TIER_UNAVAILABLE',
       detail: summary,
     };
@@ -179,7 +171,7 @@ export function resolveApiErrorPayload(err: unknown): ApiErrorPayload {
   if (/ACCESS_TOKEN_SCOPE_INSUFFICIENT/i.test(safeMsg)) {
     return {
       status: 403,
-      error: 'ไม่พบ API Key ที่ใช้งานได้ ระบบจะสลับไปใช้ Offline Engine อัตโนมัติ',
+      error: 'API Key ไม่มีสิทธิ์ใช้งานโมเดล กรุณาตรวจสอบ GEMINI_API_KEY ใน Settings > Secrets',
       code: 'MISSING_OR_INVALID_KEY_SCOPE',
       detail: summary,
     };
@@ -187,7 +179,7 @@ export function resolveApiErrorPayload(err: unknown): ApiErrorPayload {
   if (/401|403|PERMISSION_DENIED|Authentication Fails|invalid_api_key/i.test(safeMsg)) {
     return {
       status: 403,
-      error: 'API Key ไม่มีสิทธิ์ใช้งานโมเดลนี้ ระบบจะสลับไปใช้ Offline Engine อัตโนมัติ',
+      error: 'API Key ไม่มีสิทธิ์ใช้งานโมเดลนี้ กรุณาตรวจสอบคีย์ใน Settings > Secrets',
       code: 'PERMISSION_DENIED',
       detail: summary,
     };
@@ -196,7 +188,7 @@ export function resolveApiErrorPayload(err: unknown): ApiErrorPayload {
     return {
       status: 429,
       error:
-        'โควตา Free Tier เต็มชั่วคราว ระบบเข้าสู่ช่วง Cooldown และสลับไปใช้ Offline Engine อัตโนมัติ',
+        'โควตา Free Tier เต็มชั่วคราว กรุณารอสักครู่หรือเลือกโหมดอัตโนมัติใน Settings แล้วลองใหม่',
       code: 'RATE_LIMITED',
       detail: summary,
       retryAfterMs: 90_000,
@@ -205,7 +197,7 @@ export function resolveApiErrorPayload(err: unknown): ApiErrorPayload {
   if (isTimeoutError(err)) {
     return {
       status: 504,
-      error: 'AI ตอบสนองช้าเกินเวลาที่กำหนด สามารถเล่นต่อในโหมดออฟไลน์หรือลองใหม่ภายหลัง',
+      error: 'AI ตอบสนองช้าเกินเวลาที่กำหนด กรุณากด "ลองใหม่" หรือปรับระดับ Thinking เป็น "ตอบไว"',
       code: 'AI_TIMEOUT',
       detail: summary,
     };
@@ -213,7 +205,7 @@ export function resolveApiErrorPayload(err: unknown): ApiErrorPayload {
   if (/503|UNAVAILABLE|SERVICE_UNAVAILABLE|high demand|overloaded/i.test(safeMsg)) {
     return {
       status: 503,
-      error: 'โมเดล Free Tier กำลังมีผู้ใช้งานหนาแน่นชั่วคราว (503) ระบบพร้อมสลับไปใช้โหมดออฟไลน์',
+      error: 'โมเดล Free Tier กำลังมีผู้ใช้งานหนาแน่นชั่วคราว (503) กรุณากด "ลองใหม่"',
       code: 'AI_SERVICE_BUSY',
       detail: summary,
     };
@@ -221,13 +213,13 @@ export function resolveApiErrorPayload(err: unknown): ApiErrorPayload {
   if (/400|API_KEY_INVALID/i.test(safeMsg)) {
     return {
       status: 400,
-      error: 'API Key ไม่ถูกต้อง กรุณาตรวจสอบที่ Settings > Secrets หรือเล่นต่อในโหมดออฟไลน์',
+      error: 'API Key ไม่ถูกต้อง กรุณาตรวจสอบที่ Settings > Secrets',
       code: 'INVALID_KEY',
     };
   }
   return {
     status: 502,
-    error: 'ไม่สามารถเชื่อมต่อกับผู้ให้บริการ AI ออนไลน์ได้ในขณะนี้ ระบบพร้อมใช้งานโหมดออฟไลน์ฟรี 100%',
+    error: 'ไม่สามารถเชื่อมต่อกับผู้ให้บริการ AI ออนไลน์ได้ในขณะนี้ กรุณากด "ลองใหม่"',
     code: 'UPSTREAM_ERROR',
     detail: summary,
   };

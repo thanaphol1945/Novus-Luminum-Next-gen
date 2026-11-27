@@ -8,12 +8,14 @@ import {
   Search,
   ShieldCheck,
   SlidersHorizontal,
+  Sparkles,
   Trash2,
   Trophy,
   Upload,
 } from 'lucide-react';
-import { SCENE_BACKDROPS, TROPE_CATEGORIES } from '../data/presets';
+import { SCENE_BACKDROPS, STORYTELLER_FANTASY_WORLD, TROPE_CATEGORIES } from '../data/presets';
 import { validateStoryCardJson } from '../services/storage/storageManager';
+import { getWorldScaleLabelThai } from '../utils/adultContent';
 import { resolveSceneBackdrop } from '../utils/storyEngine';
 import { resolveCharacterAnimePortrait } from '../utils/voiceTone';
 import type { ContentFilterMode, StoryCardFile, TropeCategory, WorldConfig } from '../types';
@@ -237,6 +239,49 @@ export const DiscoverView: React.FC<DiscoverViewProps> = ({
         </div>
       </div>
 
+      {/* Flagship Storyteller Fantasy Card */}
+      {(selectedTrope === 'all' || selectedTrope === 'custom') &&
+        (!searchQuery.trim() ||
+          `${STORYTELLER_FANTASY_WORLD.title} ${STORYTELLER_FANTASY_WORLD.synopsis} storyteller fantasy ไร้กรอบ อิสระ`
+            .toLowerCase()
+            .includes(searchQuery.trim().toLowerCase())) && (
+          <section
+            data-testid="storyteller-fantasy-hero"
+            className="relative overflow-hidden rounded-2xl border border-violet-400/40 bg-gradient-to-br from-[#17122a] via-[var(--nl-surface)] to-[#1c1026] p-5 sm:p-6 shadow-xl"
+          >
+            <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-5">
+              <div className="space-y-2.5 max-w-2xl">
+                <div className="inline-flex items-center gap-2 text-[11px] font-mono uppercase tracking-wider text-violet-300">
+                  <Sparkles className="w-3.5 h-3.5 text-violet-300" />
+                  <span>FLAGSHIP OPEN-CANVAS · UNBOUND CREATIVITY</span>
+                </div>
+                <h2 className="font-['Outfit'] text-xl sm:text-2xl font-bold text-white tracking-tight">
+                  {STORYTELLER_FANTASY_WORLD.title}
+                </h2>
+                <p className="text-xs sm:text-sm text-slate-300 leading-relaxed">
+                  โหมดแต่งเรื่องอิสระไร้บทบังคับ เลือกชิปแนวเรื่อง สเกลจักรวาล (ตั้งแต่เมืองถึงนอกจักรวาล/พหุมิติ) ผสมระบบพลังเวทมนตร์-ลมปราณ-อนิเมะ และปรับแกนเนื้อหาผู้ใหญ่ 18+ (Dark Fantasy, การกดขี่/ทาส, ความรุนแรง, ความสัมพันธ์ลึกซึ้ง) แล้วพิมพ์บอกเล่าในแชทได้ทันที
+                </p>
+                <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-slate-400 font-mono">
+                  <span>Hybrid Chat Genesis</span>
+                  <span>· สุ่มเหตุการณ์สานต่อสดใหม่</span>
+                  <span>· รองรับทุกสเกล &amp; พลังผสมอิสระ</span>
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => onPlayWorld(STORYTELLER_FANTASY_WORLD)}
+                  className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-gradient-to-r from-violet-600 to-fuchsia-600 hover:from-violet-500 hover:to-fuchsia-500 text-xs sm:text-sm font-semibold text-white shadow-lg shadow-violet-950/50 transition-all whitespace-nowrap"
+                >
+                  <Play className="w-4 h-4 fill-current" />
+                  <span>เข้าเล่น Storyteller Fantasy</span>
+                </button>
+              </div>
+            </div>
+          </section>
+        )}
+
       {/* Story Card Grid */}
       {filteredWorlds.length === 0 ? (
         <div className="rounded-2xl bg-[var(--nl-surface)] border border-white/10 p-10 text-center space-y-3">
@@ -327,7 +372,18 @@ export const DiscoverView: React.FC<DiscoverViewProps> = ({
                 {/* Body */}
                 <div className="p-4 flex-1 flex flex-col justify-between gap-4">
                   <div className="space-y-2">
-                    <div className="text-xs text-slate-400 truncate">{world.genre}</div>
+                    <div className="flex items-center justify-between gap-2 text-xs text-slate-400">
+                      <span className="truncate">{world.genre}</span>
+                      {(world.isMature || world.adultProfile?.enabled) && (
+                        <span className="text-[10px] font-mono font-semibold text-rose-400 shrink-0">
+                          18+
+                        </span>
+                      )}
+                    </div>
+                    <div className="text-[11px] text-slate-500 truncate">
+                      สเกล: {getWorldScaleLabelThai(world.worldScale)}
+                      {world.unboundCreativity ? ' · เสริมพลัง/โลกอิสระ' : ''}
+                    </div>
                     <p className="text-xs text-slate-300 leading-relaxed line-clamp-2">
                       {world.synopsis || world.worldRules}
                     </p>

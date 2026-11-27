@@ -218,14 +218,10 @@ export const FREE_MODEL_MAP = new Map<string, FreeModelSpec>(
 );
 
 export const ALLOWED_FREE_MODELS = new Set<string>(FREE_MODEL_CATALOG.map((m) => m.id));
-export const ALLOWED_FREE_MODES = new Set<FreeAiMode>(['auto', 'gemini', 'offline']);
+export const ALLOWED_FREE_MODES = new Set<FreeAiMode>(['auto', 'gemini']);
 
 export function resolveFreeAiMode(requested?: unknown): FreeAiMode {
-  if (requested === 'hybrid' || requested === 'multi') return 'auto';
-  if (requested === 'community') return 'offline';
-  if (typeof requested === 'string' && ALLOWED_FREE_MODES.has(requested as FreeAiMode)) {
-    return requested as FreeAiMode;
-  }
+  if (requested === 'gemini') return 'gemini';
   return 'auto';
 }
 

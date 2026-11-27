@@ -45,6 +45,7 @@ import {
   X,
 } from 'lucide-react';
 import { AchievementsPanel, AchievementUnlockModal, GlobalAchievementsModal } from './components/AchievementsPanel';
+import { AdultModeDrawer } from './components/AdultModeDrawer';
 import { AnimePortrait } from './components/AnimePortrait';
 import { CharacterModeView } from './components/CharacterModeView';
 import { ConfirmActionModal } from './components/ConfirmActionModal';
@@ -55,6 +56,7 @@ import { LightNovelView } from './components/LightNovelView';
 import { MangaStage } from './components/MangaStage';
 import { PlayHistoryView } from './components/PlayHistoryView';
 import { PortraitAnimationSettingsSection } from './components/portrait/PortraitAnimationSettingsSection';
+import { StorytellerGenesisBar } from './components/StorytellerGenesisBar';
 import { SystemFusionPanel } from './components/SystemFusionPanel';
 import { VisualNovelStage } from './components/VisualNovelStage';
 import { WorldClockBar, WorldEventsLedgerView } from './components/WorldClockAndLedgerBar';
@@ -78,6 +80,7 @@ import {
   requestAiMemorySummary,
   requestAiPortrait,
   requestAiSceneCg,
+  requestAiStorytellerGenesis,
   requestAiSuggestions,
   requestAiTurnStream,
   resetAiCooldown,
@@ -104,6 +107,7 @@ import {
 } from './services/storage/storageManager';
 import type {
   AchievementEntry,
+  AdultContentProfile,
   AffinityLogEntry,
   AppSettings,
   CitySubLocation,
@@ -111,6 +115,7 @@ import type {
   EmotionKey,
   EpisodeSummary,
   FloatingStatPopup,
+  HaremTone,
   InputMode,
   MapIconKey,
   MapNode,
@@ -125,6 +130,7 @@ import type {
   SessionState,
   StoryMessage,
   StoryTab,
+  StorytellerGenesisInput,
   StudioCredits,
   SubLocationDistrictType,
   TurnResult,
@@ -133,6 +139,7 @@ import type {
   WorkspaceTab,
   WorldConfig,
 } from './types';
+import { DEFAULT_ADULT_PROFILE, normalizeAdultProfile } from './utils/adultContent';
 import {
   BAG_TIER_CATALOG,
   DEFAULT_INVENTORY_SLOTS,
@@ -149,13 +156,23 @@ import {
 } from './utils/dynamicRpgEngine';
 import { soundEngine } from './utils/audioEngine';
 import {
-  buildLocalMemoryAnchor,
   evaluateSystemTitleUnlock,
   fuseSkills,
 } from './utils/gameSystems';
 import {
+  evaluateCrossPowerTitleAndRole,
+  inferPowerCategoryFromText,
+} from './utils/genrePowerEncyclopedia';
+import {
+  applyHaremTurnUpdates,
+  getHaremStatusLabelThai,
+  getHeroineArchetypeSpec,
+  normalizeHaremConfig,
+  pickUnusedHeroineArchetype,
+  switchSpotlightCharacterInSession,
+} from './utils/haremEngine';
+import {
   applyTurnEconomyAndPolitics,
-  buildEmotionalSuggestion,
   buildPlayHistoryItem,
   checkTravelAccess,
   evaluateDynamicAchievements,
@@ -191,10 +208,6 @@ import {
   createInitialSession,
   createSnapshot,
   detectEmotionFromText,
-  generateLocalDynamicOpening,
-  generateLocalEpisodeRecap,
-  generateLocalTurn,
-  generateProceduralSceneCgDataUrl,
   getRelationshipTier,
   inferSceneKeyForLocation,
   resolveSceneBackdrop,
@@ -202,7 +215,6 @@ import {
 } from './utils/storyEngine';
 import {
   applyCharacterModeInteraction,
-  generateOfflineCharacterReply,
 } from './utils/characterModeEngine';
 import { recordWitnessedEvent } from './utils/characterMemory/memoryEngine';
 import {
@@ -282,9 +294,7 @@ export default function App() {
   const [settings, setSettings] = useState<AppSettings>(() => {
     const saved = readStorage<Partial<AppSettings>>(STORAGE_KEYS.SETTINGS, {});
     const validModel: AppSettings['geminiModel'] = resolveFreeModel(saved.geminiModel);
-    const rawFreeMode = saved.freeAiMode as string | undefined;
-    const validFreeMode: AppSettings['freeAiMode'] =
-      saved.aiEnabled === false && !rawFreeMode ? 'offline' : resolveFreeAiMode(rawFreeMode);
+    const validFreeMode: AppSettings['freeAiMode'] = resolveFreeAiMode(saved.freeAiMode);
     const validThinkingDepth: AppSettings['aiThinkingDepth'] =
       saved.aiThinkingDepth === 'fast' || saved.aiThinkingDepth === 'deep'
         ? saved.aiThinkingDepth
@@ -298,7 +308,7 @@ export default function App() {
     return {
       ...DEFAULT_SETTINGS,
       ...saved,
-      aiEnabled: validFreeMode !== 'offline' && saved.aiEnabled !== false,
+      aiEnabled: true,
       geminiModel: validModel,
       freeAiMode: validFreeMode,
       aiThinkingDepth: validThinkingDepth,
@@ -410,6 +420,20 @@ export default function App() {
 
   const [speakingMsgId, setSpeakingMsgId] = useState<string | null>(null);
   const [showCreatorModal, setShowCreatorModal] = useState(false);
+  const [showAdultDrawer, setShowAdultDrawer] = useState(false);
+  const [storytellerDraft, setStorytellerDraft] = useState<StorytellerGenesisInput>(() => ({
+    promptText: '',
+    genres: [],
+    worldScale: 'multiverse',
+    outerWorldConcept: '',
+    powerSystems: [],
+    companionMode: 'auto',
+    protagonistName: '',
+    protagonistGender: undefined,
+    adultProfile: { ...DEFAULT_ADULT_PROFILE },
+    haremEnabled: false,
+    haremTone: 'romantic',
+  }));
   const [customizeDraft, setCustomizeDraft] = useState<
     (WorldConfig & { itemsText: string; hasCompanion: boolean }) | null
   >(null);
@@ -809,14 +833,43 @@ export default function App() {
     const { skipDynamicCall = false, prevSnippet = '' } = options;
     stopSpeech();
     setEditingFeedMsgId(null);
-    const baseSession = createInitialSession(world);
+    const effectiveWorld: WorldConfig =
+      settings.contentFilter === 'sfw'
+        ? {
+            ...world,
+            isMature: false,
+            adultProfile: { ...DEFAULT_ADULT_PROFILE, enabled: false },
+          }
+        : world;
+    const baseSession = createInitialSession(effectiveWorld);
     setActiveTab('play');
     setStoryTab('stage');
     setAffinityFilterCharId('all');
 
-    if (skipDynamicCall && world.openingNarration) {
+    if (effectiveWorld.isStorytellerBlank) {
+      setStorytellerDraft({
+        promptText: '',
+        genres: [],
+        worldScale: effectiveWorld.worldScale || 'multiverse',
+        outerWorldConcept: '',
+        powerSystems: [],
+        companionMode: 'auto',
+        protagonistName: '',
+        protagonistGender: undefined,
+        adultProfile: { ...DEFAULT_ADULT_PROFILE },
+      });
+      setSession({
+        ...baseSession,
+        storytellerPendingSetup: true,
+      });
+      clearAiError();
+      showToast('เข้าสู่ Storyteller Fantasy แล้ว — เลือกชิปและพิมพ์เล่าเรื่องในแชทได้เลย', 'info');
+      return;
+    }
+
+    if (skipDynamicCall && effectiveWorld.openingNarration) {
       setSession(baseSession);
-      showToast(`เข้าสู่โลก "${world.title}" แล้ว`, 'success');
+      showToast(`เข้าสู่โลก "${effectiveWorld.title}" แล้ว`, 'success');
       return;
     }
 
@@ -825,7 +878,7 @@ export default function App() {
       messages: [
         {
           ...baseSession.messages[0],
-          text: `*กำลังสร้างสถานการณ์เปิดฉากและบทสนทนาใหม่เฉพาะรอบนี้ ภายใต้ขอบเขตของโลก "${world.title}"...*`,
+          text: `*กำลังสุ่มสถานที่ เหตุการณ์เปิดฉาก และบทสนทนาใหม่เฉพาะรอบนี้ ภายใต้จักรวาลของ "${effectiveWorld.title}"...*`,
           scenarioTag: 'กำลังสุ่มสถานการณ์ใหม่',
           engineLabel: 'PREPARING',
           isOpeningLoading: true,
@@ -844,17 +897,19 @@ export default function App() {
       const freeMode = resolveNormalizedFreeMode(settings);
       const openingRes = await aiRequestManager.execute({
         mode: freeMode,
-        aiEnabled: settings.aiEnabled && freeMode !== 'offline',
         signal: controller.signal,
-        remoteCall: () => requestAiDynamicOpening(world, settings, prevSnippet, controller.signal),
-        offlineFallback: () => generateLocalDynamicOpening(world),
+        remoteCall: () =>
+          requestAiDynamicOpening(
+            effectiveWorld,
+            settings,
+            prevSnippet,
+            controller.signal,
+            effectiveWorld.adultProfile,
+          ),
       });
       const opening = openingRes.data;
 
       if (controller.signal.aborted) return;
-      if (openingRes.fallbackReason && freeMode !== 'offline' && settings.aiEnabled) {
-        showToast(openingRes.fallbackReason, 'info');
-      }
 
       const newOpeningMsg: StoryMessage = {
         id: `narrator-init-${Date.now()}`,
@@ -961,6 +1016,7 @@ export default function App() {
       hasCompanion: world.hasCompanion !== false && Boolean(world.companion?.name),
       worldBoundaries: world.worldBoundaries || world.worldRules || '',
       toneTags: Array.isArray(world.toneTags) ? [...world.toneTags] : [],
+      haremConfig: normalizeHaremConfig(world.haremConfig, false),
       protagonist: {
         ...world.protagonist,
         gender: world.protagonist.gender || 'ชาย',
@@ -1094,12 +1150,21 @@ export default function App() {
     if (delta.newSkill && delta.newSkill.name) {
       const exists = nextRpg.skills.some((s) => s.name === delta.newSkill?.name);
       if (!exists) {
+        const inferredCat =
+          delta.newSkill.powerCategory ||
+          inferPowerCategoryFromText(
+            `${delta.newSkill.powerOrigin || ''} ${delta.newSkill.name} ${delta.newSkill.description || ''}`,
+          );
         nextRpg.skills.push(
           normalizeSkill({
             id: `skill-${Date.now()}`,
             name: delta.newSkill.name,
             mpCost: delta.newSkill.mpCost || 10,
             description: delta.newSkill.description || 'สกิลใหม่ที่ปลดล็อกระหว่างเรื่อง',
+            powerOrigin: delta.newSkill.powerOrigin,
+            powerCategory: inferredCat,
+            synergyDomains: delta.newSkill.synergyDomains,
+            isCrossDiscipline: delta.newSkill.isCrossDiscipline,
           }),
         );
       }
@@ -1281,6 +1346,12 @@ export default function App() {
             initialKnownFields: nc.initialKnownFields,
             isNewlyEncountered: true,
           });
+          if (base.harem?.enabled && (nc.isHeroine || nc.gender === 'หญิง')) {
+            generatedNpc.haremStatus = 'candidate';
+            generatedNpc.haremArchetype =
+              nc.heroineArchetype || pickUnusedHeroineArchetype(nextCast).id;
+            generatedNpc.jealousy = 0;
+          }
           nextCast.push(generatedNpc);
 
           if (nc.raceName && !/human|มนุษย์/i.test(nc.raceName)) {
@@ -1313,7 +1384,25 @@ export default function App() {
       }
     }
 
-    const nextMemories = result.newMemory ? [...base.memories, result.newMemory] : base.memories;
+    const haremUpdate = applyHaremTurnUpdates({
+      session: base,
+      cast: nextCast,
+      turnResult: result,
+      nextTurn,
+    });
+    const haremSyncedCast = haremUpdate.cast;
+    const nextHaremState = haremUpdate.harem;
+    if (haremUpdate.affinityEntries.length > 0) {
+      newAffinityEntries.push(...haremUpdate.affinityEntries);
+    }
+
+    const basePlusTurnMemories = result.newMemory
+      ? [...base.memories, result.newMemory]
+      : [...base.memories];
+    const nextMemories =
+      haremUpdate.memoriesAdded.length > 0
+        ? [...basePlusTurnMemories, ...haremUpdate.memoriesAdded]
+        : basePlusTurnMemories;
 
     const nextLorebook =
       result.newLore && result.newLore.title
@@ -1451,7 +1540,8 @@ export default function App() {
       sceneKey: nextSceneKey,
       sceneCgUrl: nextSceneCgUrl,
       items: nextItems,
-      cast: nextCast,
+      cast: haremSyncedCast,
+      harem: nextHaremState,
       races: raceRes.races,
       memories: nextMemories,
       worldMeters: nextWorldMeters,
@@ -1480,8 +1570,27 @@ export default function App() {
       }
     }
 
+    const crossEval = evaluateCrossPowerTitleAndRole(nextRpg, draftSession);
+    if (
+      crossEval.title &&
+      !(nextRpg.titles || []).some((t) => t.name === crossEval.title?.name)
+    ) {
+      nextRpg.titles = [...(nextRpg.titles || []), crossEval.title];
+    }
+    const evolvedDraftWorld =
+      crossEval.evolvedRole && !result.protagonistUpdate?.role?.trim()
+        ? {
+            ...draftSession.world,
+            protagonist: {
+              ...draftSession.world.protagonist,
+              role: crossEval.evolvedRole,
+            },
+          }
+        : draftSession.world;
+
     const preAchSession: SessionState = {
       ...draftSession,
+      world: evolvedDraftWorld,
       rpg: nextRpg,
       economy: econPol.economy,
       politics: econPol.politics,
@@ -1639,23 +1748,16 @@ export default function App() {
     activeAbortRef.current = controller;
 
     const freeMode = resolveNormalizedFreeMode(settings);
-    const useRemote = settings.aiEnabled && freeMode !== 'offline';
-
     const activeModelSpec = getFreeModelSpec(settings.geminiModel);
     const activeProviderLabel = FREE_PROVIDER_SPECS[activeModelSpec.provider].shortName;
 
     setStreamingText('');
-    setStreamStatusLabel(
-      useRemote
-        ? `กำลังเชื่อมต่อ ${activeProviderLabel} Free Tier...`
-        : 'กำลังจำลองเรื่องราว (Offline)...',
-    );
+    setStreamStatusLabel(`กำลังเชื่อมต่อ ${activeProviderLabel} Free Tier...`);
     setIsGenerating(true);
 
     try {
       const turnExec = await aiRequestManager.execute({
         mode: freeMode,
-        aiEnabled: useRemote,
         signal: controller.signal,
         remoteCall: () =>
           requestAiTurnStream(baseSession, cleanText, mode, settings, rerollPrevious, {
@@ -1674,24 +1776,15 @@ export default function App() {
               setStreamingText(accumulated);
             },
           }),
-        offlineFallback: () =>
-          generateLocalTurn(baseSession, cleanText, mode, {
-            dungeonMindEnabled: settings.dungeonMindEnabled,
-          }),
       });
       const result = turnExec.data;
 
       if (controller.signal.aborted) return false;
-      if (turnExec.fallbackReason && useRemote) {
-        showToast(turnExec.fallbackReason, 'info');
-      }
 
       const updated = applyTurnResult(baseSession, playerMsg, result, nextTurn);
-      if (turnExec.source === 'gemini') {
-        const committedNarrator = updated.messages[updated.messages.length - 1];
-        if (committedNarrator) {
-          setLastStreamedMsgId(committedNarrator.id);
-        }
+      const committedNarrator = updated.messages[updated.messages.length - 1];
+      if (committedNarrator) {
+        setLastStreamedMsgId(committedNarrator.id);
       }
       setSession(updated);
 
@@ -1721,28 +1814,12 @@ export default function App() {
           aiRequestManager
             .execute({
               mode: freeMode,
-              aiEnabled: useRemote,
               remoteCall: () => requestAiMemorySummary(updated, settings),
-              offlineFallback: () =>
-                buildLocalMemoryAnchor(
-                  updated.memories,
-                  updated.arcNumber,
-                  updated.episodeNumber,
-                  nextTurn,
-                ).summary,
             })
             .then((res) => {
               if (res.data && res.data.trim()) commitAutoAnchor(res.data.trim());
             })
-            .catch(() => {
-              const local = buildLocalMemoryAnchor(
-                updated.memories,
-                updated.arcNumber,
-                updated.episodeNumber,
-                nextTurn,
-              );
-              commitAutoAnchor(local.summary);
-            });
+            .catch(() => {});
         }
       }
 
@@ -2022,6 +2099,157 @@ export default function App() {
     }, 260);
   };
 
+  const handleStorytellerGenesis = async (promptText: string): Promise<boolean> => {
+    const cleanPrompt = promptText.trim();
+    if (!cleanPrompt) return false;
+
+    activeAbortRef.current?.abort(new DOMException('Superseded', 'AbortError'));
+    const controller = new AbortController();
+    activeAbortRef.current = controller;
+
+    setStreamStatusLabel('กำลังเนรมิตโลก ตัวละคร และฉากเปิด Storyteller Fantasy...');
+    setIsGeneratingOpening(true);
+
+    const effectiveAdult =
+      settings.contentFilter === 'sfw'
+        ? { ...DEFAULT_ADULT_PROFILE, enabled: false }
+        : normalizeAdultProfile(storytellerDraft.adultProfile, storytellerDraft.adultProfile.enabled);
+
+    const genesisInput: StorytellerGenesisInput = {
+      ...storytellerDraft,
+      promptText: cleanPrompt,
+      adultProfile: effectiveAdult,
+    };
+
+    try {
+      const freeMode = resolveNormalizedFreeMode(settings);
+      const exec = await aiRequestManager.execute({
+        mode: freeMode,
+        signal: controller.signal,
+        remoteCall: () => requestAiStorytellerGenesis(genesisInput, settings, controller.signal),
+      });
+      if (controller.signal.aborted) return false;
+
+      const { world: rawWorld, opening } = exec.data;
+      const requestedHaremEnabled = Boolean(
+        genesisInput.haremEnabled || rawWorld.haremConfig?.enabled,
+      );
+      const effectiveHaremConfig = normalizeHaremConfig(
+        {
+          ...rawWorld.haremConfig,
+          enabled: requestedHaremEnabled,
+          tone:
+            settings.contentFilter === 'sfw' &&
+            (genesisInput.haremTone || rawWorld.haremConfig?.tone) === 'adult'
+              ? 'romantic'
+              : genesisInput.haremTone || rawWorld.haremConfig?.tone || 'romantic',
+          progressionMode:
+            genesisInput.companionMode === 'companion' ? 'organic_duo' : 'organic_solo',
+        },
+        requestedHaremEnabled,
+      );
+      const synthesizedWorld = normalizeWorldConfig({
+        ...rawWorld,
+        isStorytellerBlank: false,
+        unboundCreativity: true,
+        isMature: effectiveAdult.enabled || Boolean(rawWorld.isMature),
+        adultProfile: effectiveAdult.enabled
+          ? effectiveAdult
+          : normalizeAdultProfile(rawWorld.adultProfile, Boolean(rawWorld.isMature)),
+        haremConfig: effectiveHaremConfig,
+      });
+
+      const baseNewSession = createInitialSession(synthesizedWorld);
+      const nextLoc = opening.location || synthesizedWorld.location || baseNewSession.location;
+      const nextMood = opening.mood || baseNewSession.mood;
+      const nextObj = opening.objective || synthesizedWorld.initialObjective || baseNewSession.objective;
+      const nextSceneKey = resolveSceneBackdrop(
+        synthesizedWorld.coverKey,
+        synthesizedWorld,
+        nextLoc,
+      ).key;
+
+      const playerGenesisMsg: StoryMessage = {
+        id: `player-genesis-${Date.now()}`,
+        sender: 'player',
+        mode: 'ooc',
+        turn: 1,
+        text: cleanPrompt,
+        emotion: 'mystery',
+      };
+      const openingMsg: StoryMessage = {
+        id: `narrator-genesis-${Date.now() + 1}`,
+        sender: 'narrator',
+        turn: 1,
+        text: opening.openingNarration || synthesizedWorld.openingNarration,
+        emotion: opening.emotion || detectEmotionFromText(opening.openingNarration, nextMood).key,
+        scenarioTag: opening.scenarioTag || 'Storyteller Genesis',
+        engineLabel: opening.engineLabel || 'STORYTELLER FANTASY',
+      };
+
+      const updatedCast = baseNewSession.cast.map((c) =>
+        c.isPrimary ? { ...c, mood: nextMood } : c,
+      );
+      const updatedNodes = baseNewSession.map.nodes.map((n, idx) =>
+        idx === 0 ? { ...n, name: nextLoc, sceneKey: nextSceneKey } : n,
+      );
+      const updatedQuests = baseNewSession.rpg.quests.map((q, idx) =>
+        idx === 0 ? { ...q, title: nextObj } : q,
+      );
+
+      const nextMature =
+        settings.contentFilter === 'sfw'
+          ? false
+          : Boolean(synthesizedWorld.isMature || effectiveAdult.enabled);
+
+      const finalSession: SessionState = {
+        ...baseNewSession,
+        lastPlayedAt: new Date().toISOString(),
+        location: nextLoc,
+        mood: nextMood,
+        objective: nextObj,
+        sceneKey: nextSceneKey,
+        matureMode: nextMature,
+        adultProfile: effectiveAdult,
+        storytellerPendingSetup: false,
+        cast: updatedCast,
+        map: { ...baseNewSession.map, nodes: updatedNodes },
+        rpg: { ...baseNewSession.rpg, quests: updatedQuests },
+        memories: [
+          `คำขอตั้งต้น Storyteller: ${cleanPrompt.slice(0, 140)}`,
+          `เปิดฉากใน "${synthesizedWorld.title}" ณ ${nextLoc}`,
+        ],
+        messages: [playerGenesisMsg, openingMsg],
+        suggestedActions: normalizeSuggestedActions(
+          opening.suggestedActions,
+          baseNewSession.rpg.skills,
+        ),
+      };
+
+      setSession(finalSession);
+      clearAiError();
+      if (settings.ttsAutoPlay) {
+        handleSpeakThai(openingMsg, true);
+      }
+      showToast(`เนรมิตโลก "${synthesizedWorld.title}" และเปิดฉากเรียบร้อยแล้ว`, 'success');
+      return true;
+    } catch (err) {
+      if (isAbortError(err) || controller.signal.aborted) {
+        return false;
+      }
+      reportAiError(err, 'ไม่สามารถสร้างโลกจาก Storyteller Fantasy ได้', async () => {
+        await handleStorytellerGenesis(cleanPrompt);
+      });
+      return false;
+    } finally {
+      if (activeAbortRef.current === controller) {
+        activeAbortRef.current = null;
+        setIsGeneratingOpening(false);
+        setStreamStatusLabel('');
+      }
+    }
+  };
+
   const handleSendAction = async (customAction?: string) => {
     const baseText = (customAction ?? inputText).trim();
     if (!baseText && !lastDiceCheck) return;
@@ -2034,6 +2262,15 @@ export default function App() {
     if (!customAction) setInputText('');
     const usedDice = lastDiceCheck;
     setLastDiceCheck(null);
+
+    if (session.storytellerPendingSetup) {
+      const ok = await handleStorytellerGenesis(text);
+      if (!ok && !customAction) {
+        setInputText(baseText);
+        if (usedDice) setLastDiceCheck(usedDice);
+      }
+      return;
+    }
 
     const ok = await executeTurn(session, text, inputMode);
     if (!ok && !customAction) {
@@ -2109,10 +2346,8 @@ export default function App() {
       const freeMode = resolveNormalizedFreeMode(settings);
       const res = await aiRequestManager.execute({
         mode: freeMode,
-        aiEnabled: settings.aiEnabled && freeMode !== 'offline',
         signal: controller.signal,
         remoteCall: () => requestAiEpisodeRecap(session, settings, controller.signal),
-        offlineFallback: () => generateLocalEpisodeRecap(session),
       });
       if (controller.signal.aborted) return;
       clearAiError();
@@ -2169,71 +2404,6 @@ export default function App() {
     showToast(`เข้าสู่ ARC ${nextArc} · Episode ${nextEpisode} แล้ว (+10 Mana · +1 Arcane)`, 'success');
   };
 
-  const buildLocalSuggestedActions = () => {
-    const comp = session.cast[0];
-    const primarySkill = session.rpg.skills[0];
-    const locShort = session.location.split('—')[0].trim();
-    return comp
-      ? [
-          buildEmotionalSuggestion(
-            `*หันไปปรึกษากับ ${comp.name} อย่างเปิดอก* "เรามาเปลี่ยนแผนตอนนี้กันเถอะ"`,
-            'warm',
-            '🌿',
-            'อ่อนโยน · ร่วมมือ',
-            'cha',
-            undefined,
-            0,
-          ),
-          buildEmotionalSuggestion(
-            `*ยิ้มมุมปากแล้วตรวจสอบร่องรอยลับรอบ ${locShort}*`,
-            'smirk',
-            '😏',
-            'เจ้าเล่ห์ · สืบสวน',
-            'int',
-            undefined,
-            1,
-          ),
-          buildEmotionalSuggestion(
-            `*ใช้สกิล "${primarySkill?.name || 'วิเคราะห์สถานการณ์'}" ประเมินจุดอ่อนตรงหน้า*`,
-            'action',
-            '🔥',
-            'ดุดัน · ใช้สกิล',
-            'str',
-            primarySkill?.id,
-            2,
-          ),
-        ]
-      : [
-          buildEmotionalSuggestion(
-            `*สำรวจเส้นทางลับและจุดซ่อนเร้นรอบ ${locShort}*`,
-            'mystery',
-            '🔍',
-            'สุขุม · วิเคราะห์',
-            'int',
-            undefined,
-            0,
-          ),
-          buildEmotionalSuggestion(
-            '*ชะลอจังหวะแล้วสังเกตการณ์ความเคลื่อนไหวรอบด้านอย่างรอบคอบ*',
-            'neutral',
-            '🧭',
-            'รอบคอบ · เชิงรุก',
-            'agi',
-            undefined,
-            1,
-          ),
-          buildEmotionalSuggestion(
-            `*ใช้สกิล "${primarySkill?.name || 'วิเคราะห์สถานการณ์'}" ปลดปล่อยศักยภาพเต็มกำลัง*`,
-            'action',
-            '🔥',
-            'ดุดัน · พร้อมปะทะ',
-            'str',
-            primarySkill?.id,
-            2,
-          ),
-        ];
-  };
-
   const handleRefreshSuggestions = async () => {
     if (isRefreshingSug || isGenerating || isGeneratingOpening) return;
     setIsRefreshingSug(true);
@@ -2241,9 +2411,7 @@ export default function App() {
       const freeMode = resolveNormalizedFreeMode(settings);
       const res = await aiRequestManager.execute({
         mode: freeMode,
-        aiEnabled: settings.aiEnabled && freeMode !== 'offline',
         remoteCall: () => requestAiSuggestions(session, settings),
-        offlineFallback: () => buildLocalSuggestedActions(),
       });
       if (Array.isArray(res.data) && res.data.length > 0) {
         setSession((prev) => ({
@@ -2703,7 +2871,7 @@ export default function App() {
 
     try {
       const freeMode = resolveNormalizedFreeMode(settings);
-      const localPortrait = () =>
+      const curatedPortrait = () =>
         resolveCharacterAnimePortrait({
           name: target.name,
           gender: target.gender,
@@ -2715,16 +2883,14 @@ export default function App() {
         });
       const res = await aiRequestManager.execute({
         mode: freeMode,
-        aiEnabled: settings.aiEnabled && freeMode !== 'offline',
         remoteCall: () =>
           requestAiPortrait(
             { ...target, genre: session.world.genre, matureMode: Boolean(session.matureMode) },
             settings,
           ),
-        offlineFallback: () => null,
       });
 
-      const resolvedImageUrl = res.data || localPortrait();
+      const resolvedImageUrl = res.data || curatedPortrait();
 
       setPortraitImages((prev) => ({ ...prev, [charKey]: resolvedImageUrl }));
       clearAiError();
@@ -2732,21 +2898,11 @@ export default function App() {
       showToast(
         res.data
           ? `วาดภาพอนิเมะ "${target.name}" ด้วย AI เรียบร้อยแล้ว`
-          : `เปลี่ยนภาพอนิเมะ "${target.name}" เป็นเวอร์ชันออฟไลน์ใหม่แล้ว`,
+          : `เปลี่ยนภาพอนิเมะ "${target.name}" จากคลังภาพอนิเมะเรียบร้อยแล้ว`,
         'success',
       );
     } catch (err) {
-      const fallback = resolveCharacterAnimePortrait({
-        name: target.name,
-        gender: target.gender,
-        role: target.role,
-        appearance: target.appearance,
-        mood: target.mood,
-        genre: session.world.genre,
-        variantOffset: nextVariant,
-      });
-      setPortraitImages((prev) => ({ ...prev, [charKey]: fallback }));
-      reportAiError(err, 'วาดภาพตัวละครด้วย AI ไม่สำเร็จ ระบบเลือกภาพอนิเมะใหม่ให้แทนแล้ว', () => {
+      reportAiError(err, 'วาดภาพตัวละครด้วย AI ไม่สำเร็จ', () => {
         handleAiPaintPortrait(charKey);
       });
     } finally {
@@ -2762,18 +2918,10 @@ export default function App() {
         .filter((m) => m.sender === 'narrator')
         .slice(-1)[0]?.text || session.location;
 
-    const localCg = () =>
-      generateProceduralSceneCgDataUrl({
-        location: session.location,
-        mood: session.mood,
-        accentHex: session.world.accentHex,
-      });
-
     try {
       const freeMode = resolveNormalizedFreeMode(settings);
       const res = await aiRequestManager.execute({
         mode: freeMode,
-        aiEnabled: settings.aiEnabled && freeMode !== 'offline',
         remoteCall: () =>
           requestAiSceneCg(
             {
@@ -2786,7 +2934,6 @@ export default function App() {
             },
             settings,
           ),
-        offlineFallback: localCg,
       });
       const cgUrl = res.data;
       setSession((prev) => ({
@@ -2803,18 +2950,7 @@ export default function App() {
       soundEngine.playItemUse(settings.sfxEnabled);
       showToast(`สร้างภาพฉาก CG ณ ${session.location} สำเร็จ`, 'success');
     } catch (err) {
-      const fallback = localCg();
-      setSession((prev) => ({
-        ...prev,
-        sceneCgUrl: fallback,
-        map: {
-          ...prev.map,
-          nodes: prev.map.nodes.map((n) =>
-            n.id === prev.map.currentNodeId ? { ...n, cgUrl: fallback } : n,
-          ),
-        },
-      }));
-      reportAiError(err, 'วาดภาพฉาก CG ด้วย AI ไม่สำเร็จ ระบบใช้ฉากออฟไลน์แทนแล้ว', () => {
+      reportAiError(err, 'วาดภาพฉาก CG ด้วย AI ไม่สำเร็จ', () => {
         handleAiPaintScene();
       });
     } finally {
@@ -2822,16 +2958,33 @@ export default function App() {
     }
   };
 
-  const handleToggleMatureMode = () => {
+  const handleUpdateAdultProfile = (nextProfile: AdultContentProfile) => {
+    const safeProfile =
+      settings.contentFilter === 'sfw'
+        ? { ...DEFAULT_ADULT_PROFILE, enabled: false }
+        : normalizeAdultProfile(nextProfile, nextProfile.enabled);
+
     setSession((prev) => {
-      const next = !prev.matureMode;
-      showToast(
-        next
-          ? 'เปิดโหมดเนื้อเรื่องผู้ใหญ่ 18+ แล้ว · เปลี่ยน UI เป็นธีม Crimson'
-          : 'ปิดโหมดเนื้อเรื่องผู้ใหญ่แล้ว · กลับสู่ธีมปกติของสตูดิโอ',
-        next ? 'info' : 'success',
-      );
-      return { ...prev, matureMode: next };
+      const wasEnabled = Boolean(prev.matureMode);
+      const isNowEnabled = safeProfile.enabled;
+      if (wasEnabled !== isNowEnabled) {
+        showToast(
+          isNowEnabled
+            ? 'เปิดโหมดเนื้อเรื่องผู้ใหญ่ 18+ แล้ว · เปลี่ยน UI เป็นธีม Crimson'
+            : 'ปิดโหมดเนื้อเรื่องผู้ใหญ่แล้ว · กลับสู่ธีมปกติของสตูดิโอ',
+          isNowEnabled ? 'info' : 'success',
+        );
+      }
+      return {
+        ...prev,
+        matureMode: isNowEnabled,
+        adultProfile: safeProfile,
+        world: {
+          ...prev.world,
+          isMature: isNowEnabled,
+          adultProfile: safeProfile,
+        },
+      };
     });
   };
 
@@ -3032,21 +3185,9 @@ export default function App() {
     setIsScoutingMap(true);
     try {
       const freeMode = resolveNormalizedFreeMode(settings);
-      const localScout = () => ({
-        name: `เขตลับข้าง${fromNode.name.split('—')[0].trim().slice(0, 14)}`,
-        type: (fromNode.type === 'hub' ? 'mystery' : 'danger') as MapNode['type'],
-        sceneKey: inferSceneKeyForLocation(fromNode.name, 'mystery', session.world),
-        description: `เส้นทางลับที่เชื่อมต่อจาก ${fromNode.name} เต็มไปด้วยร่องรอยใหม่ที่รอการสำรวจ`,
-        dangerLevel: 3,
-        hook: `พบร่องรอยปริศนาใหม่มุ่งหน้าสู่พื้นที่นี้`,
-        iconKey: (fromNode.type === 'hub' ? 'shrine' : 'dungeon') as MapIconKey,
-        realmId: fromNode.realmId,
-      });
       const res = await aiRequestManager.execute({
         mode: freeMode,
-        aiEnabled: settings.aiEnabled && freeMode !== 'offline',
         remoteCall: () => requestAiMapScout(session, fromNode, settings),
-        offlineFallback: localScout,
       });
       const scouted = res.data;
 
@@ -3233,22 +3374,50 @@ export default function App() {
       const nextSkills = [...prev.rpg.skills, fused];
       const nextRpg = { ...prev.rpg, skills: nextSkills };
       const maybeTitle = evaluateSystemTitleUnlock(nextRpg, { ...prev, rpg: nextRpg });
-      const nextTitles = maybeTitle ? [...(nextRpg.titles || []), maybeTitle] : nextRpg.titles || [];
+      const crossEval = evaluateCrossPowerTitleAndRole(nextRpg, prev);
+      const nextTitles = [...(nextRpg.titles || [])];
+      if (maybeTitle && !nextTitles.some((t) => t.name === maybeTitle.name)) {
+        nextTitles.push(maybeTitle);
+      }
+      if (crossEval.title && !nextTitles.some((t) => t.name === crossEval.title?.name)) {
+        nextTitles.push(crossEval.title);
+      }
+      const nextWorld = crossEval.evolvedRole
+        ? {
+            ...prev.world,
+            protagonist: {
+              ...prev.world.protagonist,
+              role: crossEval.evolvedRole,
+            },
+          }
+        : prev.world;
       return {
         ...prev,
+        world: nextWorld,
         rpg: {
           ...nextRpg,
           titles: nextTitles,
         },
-        memories: [...prev.memories, `หลอมรวมสกิล "${skillA.name}" + "${skillB.name}" → "${fused.name}"`],
+        memories: [
+          ...prev.memories,
+          `หลอมรวมสกิล "${skillA.name}" + "${skillB.name}" → "${fused.name}"${fused.isCrossDiscipline ? ` (${fused.powerOrigin})` : ''}`,
+        ],
       };
     });
 
     pushFloatingPopups([
       { label: `ปลุกพลัง: ${fused.name}`, tone: 'level' },
-      { label: 'Awakened Skill!', tone: 'accent' },
+      {
+        label: fused.isCrossDiscipline ? 'Cross-Discipline Fusion!' : 'Awakened Skill!',
+        tone: 'accent',
+      },
     ]);
-    showToast(`หลอมรวมสกิลสำเร็จ! ได้รับ "${fused.name}"`, 'success');
+    showToast(
+      fused.isCrossDiscipline
+        ? `หลอมรวมข้ามศาสตร์สำเร็จ! ได้รับ "${fused.name}" (MP -35%)`
+        : `หลอมรวมสกิลสำเร็จ! ได้รับ "${fused.name}"`,
+      'success',
+    );
   };
 
   const handleSelectTitle = (titleId: string) => {
@@ -3271,46 +3440,28 @@ export default function App() {
     setIsSummarizingMemory(true);
     try {
       const freeMode = resolveNormalizedFreeMode(settings);
-      const localAnchor = buildLocalMemoryAnchor(
-        session.memories,
-        session.arcNumber,
-        session.episodeNumber,
-        session.turn,
-      );
       const res = await aiRequestManager.execute({
         mode: freeMode,
-        aiEnabled: settings.aiEnabled && freeMode !== 'offline',
         remoteCall: () => requestAiMemorySummary(session, settings),
-        offlineFallback: () => localAnchor.summary,
       });
-      const anchor: MemoryAnchor =
-        res.source === 'gemini'
-          ? {
-              id: `anchor-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
-              summary: res.data,
-              pinned: true,
-              arcEpisode: `ARC ${session.arcNumber} · EP.${session.episodeNumber}`,
-              turnRange: `ถึงจังหวะ ${session.turn}`,
-            }
-          : localAnchor;
+      const anchor: MemoryAnchor = {
+        id: `anchor-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
+        summary: res.data,
+        pinned: true,
+        arcEpisode: `ARC ${session.arcNumber} · EP.${session.episodeNumber}`,
+        turnRange: `ถึงจังหวะ ${session.turn}`,
+      };
       setSession((prev) => ({
         ...prev,
         memoryAnchors: [anchor, ...(prev.memoryAnchors || [])],
       }));
+      clearAiError();
       soundEngine.playItemUse(settings.sfxEnabled);
       showToast('ตรึงความทรงจำระยะยาว (Crystalized Memory) สำเร็จ', 'success');
     } catch (err) {
-      const fallbackAnchor = buildLocalMemoryAnchor(
-        session.memories,
-        session.arcNumber,
-        session.episodeNumber,
-        session.turn,
-      );
-      setSession((prev) => ({
-        ...prev,
-        memoryAnchors: [fallbackAnchor, ...(prev.memoryAnchors || [])],
-      }));
-      reportAiError(err, 'สรุปความทรงจำด้วย AI ไม่สำเร็จ ระบบสร้าง Anchor ออฟไลน์ให้แทนแล้ว');
+      reportAiError(err, 'สรุปความทรงจำด้วย AI ไม่สำเร็จ', () => {
+        handleCrystalizeMemory();
+      });
     } finally {
       setIsSummarizingMemory(false);
     }
@@ -3382,7 +3533,6 @@ export default function App() {
       const worldTime = formatWorldClockThai(clock);
       const res = await aiRequestManager.execute({
         mode: freeMode,
-        aiEnabled: settings.aiEnabled && freeMode !== 'offline',
         remoteCall: async () => {
           const remote = await requestAiCharacterChat({
             worldTitle: session.world.title,
@@ -3403,7 +3553,6 @@ export default function App() {
             memoryCreated: remote.memorySummary || undefined,
           };
         },
-        offlineFallback: () => generateOfflineCharacterReply(session, target, clean),
       });
 
       const updated = applyCharacterModeInteraction(session, characterId, clean, res.data);
@@ -3542,7 +3691,11 @@ export default function App() {
   };
 
   const allWorlds = useMemo(() => [...customWorlds, ...PRESET_WORLDS], [customWorlds]);
-  const primaryCast = session.cast[0] || null;
+  const primaryCast =
+    session.cast.find((c) => c.id === session.activeSpotlightCastId) ||
+    session.cast.find((c) => c.isPrimary) ||
+    session.cast[0] ||
+    null;
   const latestNarratorMsg = useMemo(() => {
     const list = session.messages.filter((m) => m.sender === 'narrator');
     return list[list.length - 1] || session.messages[0];
@@ -3677,27 +3830,23 @@ export default function App() {
                   <span
                     data-testid="ai-engine-mode-badge"
                     className={`rounded-md border px-1.5 py-0.5 text-[10px] font-mono ${
-                      !settings.aiEnabled || resolveNormalizedFreeMode(settings) === 'offline'
-                        ? 'border-sky-400/35 bg-sky-500/10 text-sky-200'
-                        : aiRuntime.cooldownActive
-                          ? 'border-amber-400/35 bg-amber-500/10 text-amber-200'
-                          : aiServerConfigured === false
-                            ? 'border-slate-400/35 bg-white/5 text-slate-300'
-                            : 'border-emerald-400/35 bg-emerald-500/10 text-emerald-200'
+                      aiRuntime.cooldownActive
+                        ? 'border-amber-400/35 bg-amber-500/10 text-amber-200'
+                        : aiServerConfigured === false
+                          ? 'border-rose-400/35 bg-rose-500/10 text-rose-200'
+                          : 'border-emerald-400/35 bg-emerald-500/10 text-emerald-200'
                     }`}
                   >
-                    {!settings.aiEnabled || resolveNormalizedFreeMode(settings) === 'offline'
-                      ? 'Offline Template Engine'
-                      : aiRuntime.cooldownActive
-                        ? `AI Cooldown → Offline (${Math.ceil(aiRuntime.cooldownRemainingMs / 1000)}s)`
-                        : aiServerConfigured === false
-                          ? 'Offline Fallback (ยังไม่ตั้งค่า Key)'
-                          : `${getFreeModelSpec(settings.geminiModel).shortLabel}${
-                              resolveNormalizedFreeMode(settings) === 'auto' &&
-                              aiRuntime.configuredProviders.length > 1
-                                ? ` · +${aiRuntime.configuredProviders.length - 1} ค่ายสำรอง`
-                                : ''
-                            }`}
+                    {aiRuntime.cooldownActive
+                      ? `AI Cooldown (${Math.ceil(aiRuntime.cooldownRemainingMs / 1000)}s)`
+                      : aiServerConfigured === false
+                        ? 'รอตั้งค่า Free AI Key (Secrets)'
+                        : `${getFreeModelSpec(settings.geminiModel).shortLabel}${
+                            resolveNormalizedFreeMode(settings) === 'auto' &&
+                            aiRuntime.configuredProviders.length > 1
+                              ? ` · +${aiRuntime.configuredProviders.length - 1} ค่ายสำรอง`
+                              : ''
+                          }`}
                   </span>
                   {session.matureMode && (
                     <span className="text-[11px] font-mono font-semibold text-rose-400">
@@ -3724,9 +3873,9 @@ export default function App() {
               <div className="flex flex-wrap items-center gap-2 self-start lg:self-auto max-w-full">
                 <button
                   type="button"
-                  onClick={handleToggleMatureMode}
+                  onClick={() => setShowAdultDrawer(true)}
                   aria-pressed={Boolean(session.matureMode)}
-                  title="เปิดโหมดผู้ใหญ่ 18+ เพื่อปลดล็อกเนื้อเรื่องเรทผู้ใหญ่เต็มรูปแบบและเปลี่ยนธีมเป็น Crimson"
+                  title="ตั้งค่าและควบคุมโหมดผู้ใหญ่ 18+ แบบละเอียด (ความรุนแรง การกดขี่/ทาส ล่อแหลม ดาร์กจิตวิทยา)"
                   className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border text-xs font-medium whitespace-nowrap shrink-0 transition-colors ${
                     session.matureMode
                       ? 'bg-[#e11d48] border-rose-400/70 text-white shadow-lg shadow-rose-950/50'
@@ -3734,7 +3883,7 @@ export default function App() {
                   }`}
                 >
                   <Flame className="w-3.5 h-3.5" />
-                  <span>{session.matureMode ? 'โหมดผู้ใหญ่ 18+: เปิด' : '18+'}</span>
+                  <span>{session.matureMode ? '18+ Crimson: เปิด' : '18+'}</span>
                 </button>
 
                 <div className="inline-flex items-center p-1 rounded-xl bg-[var(--nl-surface)] border border-white/10 overflow-x-auto max-w-full">
@@ -3895,6 +4044,9 @@ export default function App() {
                     delete next[charKey];
                     return next;
                   })
+                }
+                onSwitchSpotlight={(charId) =>
+                  setSession((prev) => switchSpotlightCharacterInSession(prev, charId))
                 }
                 renderFormattedText={renderFormattedStoryText}
               />
@@ -4295,8 +4447,21 @@ export default function App() {
 
                 {/* Suggested Actions + Dice Check + Composer (Stage Only) */}
                 <section className="md:sticky md:bottom-0 z-20 bg-[var(--nl-bg)]/95 backdrop-blur-md pt-3 pb-2 border-t border-[var(--nl-border)] space-y-3">
+                  {session.storytellerPendingSetup && (
+                    <StorytellerGenesisBar
+                      value={storytellerDraft}
+                      sfwFiltered={settings.contentFilter === 'sfw'}
+                      disabled={isBusy}
+                      onChange={setStorytellerDraft}
+                    />
+                  )}
+
                   <div className="flex flex-wrap items-center justify-between gap-2">
-                    <span className="text-xs text-slate-400">ทางเลือกแนะนำพร้อมอารมณ์ตัวละคร</span>
+                    <span className="text-xs text-slate-400">
+                      {session.storytellerPendingSetup
+                        ? 'ตัวอย่างแนวคิดเริ่มต้น (คลิกเพื่อเนรมิตโลกทันที หรือกดดินสอเพื่อปรับแก้)'
+                        : 'ทางเลือกแนะนำพร้อมอารมณ์ตัวละคร'}
+                    </span>
                     <div className="flex items-center gap-3">
                       {/* 1d20 Stat Check Quick Bar */}
                       <div className="flex items-center gap-1.5">
@@ -4410,22 +4575,6 @@ export default function App() {
                         >
                           ตั้งค่า
                         </button>
-                        {settings.aiEnabled && (
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setSettings((prev) => ({ ...prev, aiEnabled: false }));
-                              clearAiError();
-                              showToast(
-                                'สลับเป็นโหมดออฟไลน์แล้ว สามารถส่งข้อความเพื่อเล่นต่อได้ทันที',
-                                'success',
-                              );
-                            }}
-                            className="px-2.5 py-1 rounded-lg bg-white/5 hover:bg-white/10 text-slate-300 whitespace-nowrap"
-                          >
-                            ใช้โหมดออฟไลน์
-                          </button>
-                        )}
                         <button
                           type="button"
                           onClick={clearAiError}
@@ -4533,9 +4682,11 @@ export default function App() {
                         onChange={(e) => setInputText(e.target.value)}
                         disabled={isBusy}
                         placeholder={
-                          inputMode === 'ic'
-                            ? `พิมพ์การกระทำหรือคำพูดของ ${session.world.protagonist.name}...`
-                            : 'พิมพ์คำสั่งผู้กำกับเพื่อปรับเหตุการณ์ในเรื่อง...'
+                          session.storytellerPendingSetup
+                            ? 'พิมพ์เล่าโลก แนวเรื่อง ตัวตน พลัง และเหตุการณ์เปิดฉากที่อยากเล่นใน Storyteller Fantasy...'
+                            : inputMode === 'ic'
+                              ? `พิมพ์การกระทำหรือคำพูดของ ${session.world.protagonist.name}...`
+                              : 'พิมพ์คำสั่งผู้กำกับเพื่อปรับเหตุการณ์ในเรื่อง...'
                         }
                         className="flex-1 rounded-xl bg-[var(--nl-surface)] border border-white/12 px-4 py-2.5 text-sm text-white placeholder-slate-500 focus:border-[var(--nl-accent)] focus:outline-none disabled:opacity-50"
                       />
@@ -4557,7 +4708,7 @@ export default function App() {
                           className="inline-flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-xl bg-[var(--nl-accent)] hover:bg-[var(--nl-accent-hover)] text-sm font-medium text-white disabled:opacity-50 whitespace-nowrap shrink-0 transition-colors"
                         >
                           <Send className="w-4 h-4" />
-                          <span>ส่ง</span>
+                          <span>{session.storytellerPendingSetup ? 'สร้างโลก & เปิดฉาก' : 'ส่ง'}</span>
                         </button>
                       )}
                     </div>
@@ -5199,6 +5350,206 @@ export default function App() {
               onOpenAchievements={() => setStoryTab('achievements')}
             />
 
+            {/* Harem Roster & Bond Matrix */}
+            {(session.harem?.enabled ||
+              session.cast.some((c) => c.haremStatus && c.haremStatus !== 'none')) && (
+              <section className="rounded-2xl bg-[var(--nl-surface)] border border-pink-400/35 p-5 space-y-4">
+                <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-white/10">
+                  <div>
+                    <h2 className="text-sm font-semibold text-white flex items-center gap-2">
+                      <Heart className="w-4 h-4 text-pink-400" />
+                      <span>Harem Roster & Bond Matrix (เครือข่ายสายสัมพันธ์ฮาเร็ม)</span>
+                    </h2>
+                    <p className="text-xs text-slate-400 mt-0.5">
+                      ความกลมเกลียวของกลุ่ม{' '}
+                      <span className="font-mono tabular-nums text-pink-300">
+                        {session.harem?.harmony ?? 75}%
+                      </span>
+                      {' · '}
+                      โทน:{' '}
+                      {session.harem?.tone === 'adult'
+                        ? 'ผู้ใหญ่ 18+'
+                        : session.harem?.tone === 'dramatic'
+                          ? 'ดราม่า & หึงหวง'
+                          : 'โรแมนติกอนิเมะ'}
+                      {session.harem?.recentJealousyNote ? ` · ${session.harem.recentJealousyNote}` : ''}
+                    </p>
+                  </div>
+
+                  {session.cast.length > 0 && (
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button
+                        type="button"
+                        disabled={isBusy}
+                        onClick={() => {
+                          setStoryTab('stage');
+                          void handleSendAction(
+                            '*จัดฉากสนทนารวมกลุ่มกับสมาชิกฮาเร็มทั้งหมดและสร้างความกลมเกลียวในทีม*',
+                          );
+                        }}
+                        className="px-3 py-1.5 rounded-lg bg-pink-500/20 hover:bg-pink-500/30 border border-pink-400/45 text-xs font-medium text-pink-100 disabled:opacity-45"
+                      >
+                        ฉากสนทนารวมกลุ่ม
+                      </button>
+                      <button
+                        type="button"
+                        disabled={isBusy}
+                        onClick={() => {
+                          setStoryTab('stage');
+                          void handleSendAction(
+                            '*ใช้เวลาพักแรมและสานสัมพันธ์ยามค่ำคืนกับสมาชิกฮาเร็มอย่างใกล้ชิด*',
+                          );
+                        }}
+                        className="px-3 py-1.5 rounded-lg bg-[var(--nl-accent)]/25 hover:bg-[var(--nl-accent)]/40 border border-[var(--nl-accent)]/50 text-xs font-medium text-white disabled:opacity-45"
+                      >
+                        ฉากสานสัมพันธ์ยามค่ำคืน
+                      </button>
+                    </div>
+                  )}
+                </div>
+
+                {session.cast.length === 0 ? (
+                  <p className="text-xs text-slate-400">
+                    เริ่มต้นแบบฉายเดี่ยว · สมาชิกฮาเร็มจะค่อยๆ ปรากฏตัวและเปิดใจเข้าร่วมระหว่างการผจญภัย
+                  </p>
+                ) : (
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                    {session.cast.map((member) => {
+                      const enrichedMember = enrichCastMember(member, {
+                        mapNodes: session.map?.nodes,
+                        factions: session.politics?.factions,
+                        currentNodeId: session.map?.currentNodeId,
+                        timeOfDay: session.worldClock?.timeOfDay,
+                      });
+                      const archSpec = getHeroineArchetypeSpec(member.haremArchetype);
+                      const statusLabel = getHaremStatusLabelThai(member.haremStatus);
+                      const rom = enrichedMember.relationshipDimensions?.romanticInterest ?? 0;
+                      const jealousy = member.jealousy ?? 0;
+                      const isSpotlight = primaryCast?.id === member.id;
+                      const canManualInvite =
+                        (!member.haremStatus ||
+                          member.haremStatus === 'none' ||
+                          member.haremStatus === 'candidate') &&
+                        member.affinity >= 45;
+
+                      return (
+                        <div
+                          key={`harem-${member.id}`}
+                          className={`rounded-xl bg-[var(--nl-bg)] border p-3.5 space-y-2.5 ${
+                            isSpotlight ? 'border-pink-400/60' : 'border-white/10'
+                          }`}
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <div className="min-w-0">
+                              <div className="text-xs font-semibold text-white truncate">
+                                {member.name}{' '}
+                                <span className="font-normal text-pink-300">
+                                  · {statusLabel}
+                                </span>
+                              </div>
+                              <div className="text-[11px] text-slate-400 truncate">
+                                {archSpec ? archSpec.shortLabel : member.role} · {member.mood}
+                              </div>
+                            </div>
+                            <div className="flex items-center gap-1.5 shrink-0">
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setSession((prev) =>
+                                    switchSpotlightCharacterInSession(prev, member.id),
+                                  );
+                                  showToast(`โฟกัส ${member.name} บนเวทีแล้ว`, 'info');
+                                }}
+                                className={`px-2 py-1 rounded-lg text-[11px] border transition-colors ${
+                                  isSpotlight
+                                    ? 'bg-pink-500/25 border-pink-400 text-white font-medium'
+                                    : 'bg-white/5 border-white/10 text-slate-300 hover:text-white'
+                                }`}
+                              >
+                                {isSpotlight ? 'กำลังโฟกัส' : 'โฟกัสบนเวที'}
+                              </button>
+                              {canManualInvite && (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setSession((prev) => ({
+                                      ...prev,
+                                      harem: {
+                                        enabled: true,
+                                        tone: prev.harem?.tone || 'romantic',
+                                        harmony: prev.harem?.harmony ?? 75,
+                                        recentJealousyNote: prev.harem?.recentJealousyNote,
+                                      },
+                                      cast: prev.cast.map((c) =>
+                                        c.id === member.id
+                                          ? {
+                                              ...c,
+                                              haremStatus: 'member',
+                                              haremJoinedTurn: c.haremJoinedTurn || prev.turn,
+                                            }
+                                          : c,
+                                      ),
+                                      memories: [
+                                        ...prev.memories,
+                                        `${member.name} ตอบรับคำชวนเข้าร่วมสายสัมพันธ์ฮาเร็มของคุณ`,
+                                      ],
+                                    }));
+                                    showToast(`เชิญ ${member.name} เข้าสู่ฮาเร็มแล้ว`, 'success');
+                                  }}
+                                  className="px-2 py-1 rounded-lg bg-rose-500/20 hover:bg-rose-500/35 border border-rose-400/50 text-[11px] text-rose-100"
+                                >
+                                  เชิญเข้าฮาเร็ม
+                                </button>
+                              )}
+                            </div>
+                          </div>
+
+                          <div className="grid grid-cols-3 gap-2 text-[10px] font-mono tabular-nums">
+                            <div>
+                              <div className="flex justify-between text-slate-400">
+                                <span>ผูกพัน</span>
+                                <span className="text-sky-300">{member.affinity}%</span>
+                              </div>
+                              <div className="mt-0.5 h-1 rounded-full bg-white/10 overflow-hidden">
+                                <div
+                                  className="h-full bg-sky-400"
+                                  style={{ width: `${member.affinity}%` }}
+                                />
+                              </div>
+                            </div>
+                            <div>
+                              <div className="flex justify-between text-slate-400">
+                                <span>หวั่นไหว</span>
+                                <span className="text-pink-300">{rom}%</span>
+                              </div>
+                              <div className="mt-0.5 h-1 rounded-full bg-white/10 overflow-hidden">
+                                <div
+                                  className="h-full bg-pink-400"
+                                  style={{ width: `${rom}%` }}
+                                />
+                              </div>
+                            </div>
+                            <div>
+                              <div className="flex justify-between text-slate-400">
+                                <span>หึงหวง</span>
+                                <span className="text-rose-300">{jealousy}%</span>
+                              </div>
+                              <div className="mt-0.5 h-1 rounded-full bg-white/10 overflow-hidden">
+                                <div
+                                  className="h-full bg-rose-500"
+                                  style={{ width: `${jealousy}%` }}
+                                />
+                              </div>
+                            </div>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </section>
+            )}
+
             {/* Cast Directory & Progressive NPC Knowledge Discovery */}
             <section className="rounded-2xl bg-[var(--nl-surface)] border border-[var(--nl-border)] p-5 space-y-4">
               <div className="flex flex-wrap items-center justify-between gap-2">
@@ -5206,9 +5557,34 @@ export default function App() {
                   <Heart className="w-4 h-4 text-rose-400" />
                   <span>ตัวละครที่พบในเรื่อง & ข้อมูลเชิงลึก ({session.cast.length})</span>
                 </h2>
-                <span className="text-xs text-slate-400">
-                  ข้อมูลลับและสเตตัสจะค่อยๆ เปิดเผยผ่านการสนทนาและความสัมพันธ์
-                </span>
+                <div className="flex flex-wrap items-center gap-2">
+                  {!session.harem?.enabled && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSession((prev) => ({
+                          ...prev,
+                          harem: {
+                            enabled: true,
+                            tone: prev.world.haremConfig?.tone || 'romantic',
+                            harmony: 75,
+                          },
+                          world: {
+                            ...prev.world,
+                            haremConfig: normalizeHaremConfig(prev.world.haremConfig, true),
+                          },
+                        }));
+                        showToast('เปิดใช้งานระบบฮาเร็มแบบสะสมในรอบเล่นนี้แล้ว', 'success');
+                      }}
+                      className="px-2.5 py-1 rounded-lg bg-pink-500/15 hover:bg-pink-500/25 border border-pink-400/40 text-[11px] text-pink-200"
+                    >
+                      + เปิดระบบฮาเร็มระหว่างเล่น
+                    </button>
+                  )}
+                  <span className="text-xs text-slate-400">
+                    ข้อมูลลับและสเตตัสจะค่อยๆ เปิดเผยผ่านการสนทนาและความสัมพันธ์
+                  </span>
+                </div>
               </div>
 
               {session.cast.length === 0 ? (
@@ -6147,35 +6523,16 @@ export default function App() {
                 <div className="flex items-center justify-between gap-3">
                   <div>
                     <div className="text-xs font-semibold text-white">
-                      เชื่อมต่อ Free Tier AI ข้ามค่าย (ไม่บังคับ · 100% Free)
+                      Free Tier AI Engine (Gemini & Free Multi-Provider)
                     </div>
                     <div className="text-xs text-slate-400 mt-0.5">
                       {aiServerConfigured === false
-                        ? 'ยังไม่พบคีย์ Free AI บนเซิร์ฟเวอร์ — เล่นด้วย Offline Template Engine ได้สมบูรณ์ 100% ฟรีตลอดเวลา'
+                        ? 'ยังไม่พบคีย์ Free AI บนเซิร์ฟเวอร์ — กรุณาตั้งค่า GEMINI_API_KEY (หรือคีย์ฟรีค่ายอื่น) ใน Settings > Secrets'
                         : aiRuntime.cooldownActive
-                          ? `ผู้ให้บริการ AI อยู่ในช่วง Cooldown (${Math.ceil(aiRuntime.cooldownRemainingMs / 1000)}s) — ใช้ Offline Template Engine ต่อเนื่องอัตโนมัติ`
-                          : `พร้อมใช้งาน ${aiRuntime.configuredProviders.length} ค่ายฟรี (${aiRuntime.configuredProviders.map((p) => FREE_PROVIDER_SPECS[p].shortName).join(', ')}) — หากติด 429 จะสลับข้ามค่ายหรือใช้ Offline ทันที`}
+                          ? `ผู้ให้บริการ AI อยู่ในช่วง Cooldown (${Math.ceil(aiRuntime.cooldownRemainingMs / 1000)}s) — กดรีเฟรชหรือรอสักครู่แล้วลองใหม่`
+                          : `พร้อมใช้งาน ${aiRuntime.configuredProviders.length} ค่ายฟรี (${aiRuntime.configuredProviders.map((p) => FREE_PROVIDER_SPECS[p].shortName).join(', ')}) โดยใช้โมเดลหลักที่เลือกเป็นอันดับแรก`}
                     </div>
                   </div>
-                  <input
-                    type="checkbox"
-                    aria-label="เปิดใช้งาน Free Tier AI ออนไลน์"
-                    checked={settings.aiEnabled && settings.freeAiMode !== 'offline'}
-                    onChange={(e) => {
-                      const checked = e.target.checked;
-                      setSettings((prev) => ({
-                        ...prev,
-                        aiEnabled: checked,
-                        freeAiMode: checked
-                          ? prev.freeAiMode === 'offline'
-                            ? 'auto'
-                            : prev.freeAiMode
-                          : 'offline',
-                      }));
-                      if (!checked) clearAiError();
-                    }}
-                    className="w-4 h-4 accent-[var(--nl-accent)] shrink-0"
-                  />
                 </div>
 
                 {/* Read-only server provider status badges */}
@@ -6232,7 +6589,7 @@ export default function App() {
                           showToast(
                             health.aiConfigured
                               ? 'รีเฟรชสถานะและล้าง Cooldown AI เรียบร้อย'
-                              : 'รีเฟรชสถานะแล้ว (ใช้งาน Offline Template Engine ฟรี)',
+                              : 'รีเฟรชสถานะแล้ว (ยังไม่พบ API Key บนเซิร์ฟเวอร์)',
                             'info',
                           );
                         })
@@ -6251,30 +6608,28 @@ export default function App() {
 
               <div className="space-y-1.5">
                 <label className="block text-xs text-slate-300">
-                  โหมดการทำงานของ Engine (Offline-First & Multi-Provider Failover)
+                  โหมดการทำงานของ AI (Free AI Primary & Multi-Provider Failover)
                 </label>
                 <select
-                  aria-label="โหมดการทำงานของ Engine"
+                  aria-label="โหมดการทำงานของ AI"
                   value={settings.freeAiMode}
                   onChange={(e) => {
                     const nextMode = e.target.value as AppSettings['freeAiMode'];
                     setSettings((prev) => ({
                       ...prev,
                       freeAiMode: nextMode,
-                      aiEnabled: nextMode !== 'offline',
+                      aiEnabled: true,
                     }));
-                    if (nextMode === 'offline') clearAiError();
                   }}
                   className="w-full rounded-xl bg-[var(--nl-bg)] border border-white/12 px-3 py-2 text-xs text-white"
                 >
                   <option value="auto">
-                    อัตโนมัติ: สลับโมเดล Free Tier ข้ามค่าย + Offline Engine (แนะนำ)
+                    อัตโนมัติ: ใช้โมเดลฟรีที่เลือกเป็นหลัก + สลับค่ายฟรีสำรอง (แนะนำ)
                   </option>
-                  <option value="offline">Offline Template Engine 100% (ไม่ใช้เน็ต/ไม่ใช้คีย์)</option>
-                  <option value="gemini">Google Gemini Free Tier เท่านั้น (+ Offline Fallback)</option>
+                  <option value="gemini">Google Gemini Free Tier เท่านั้น</option>
                 </select>
                 <p className="text-[11px] text-slate-500">
-                  โหมดอัตโนมัติจะเรียกโมเดลฟรีที่เลือกก่อน และหากติดโควตา (429) หรือตอบช้า จะสลับข้ามไปยังค่ายฟรีอื่นที่ตั้งค่าไว้ (Groq / OpenRouter :free / Mistral / Cerebras) หรือ Offline Engine ทันที
+                  โหมดอัตโนมัติจะเรียกโมเดลฟรีที่เลือก (ค่าเริ่มต้นคือ Gemini 4 Hydrogen) ก่อน และหากติดโควตา (429) จะสลับไปยังค่ายฟรีอื่นที่ตั้งค่าไว้ (Groq / OpenRouter :free / Mistral / Cerebras) โดยอัตโนมัติ
                 </p>
               </div>
 
@@ -6335,7 +6690,7 @@ export default function App() {
                   <option value="deep">คิดละเอียด (High Thinking · เนื้อเรื่องซับซ้อน ใช้เวลามากขึ้น)</option>
                 </select>
                 <p className="text-[11px] text-slate-500">
-                  หากโมเดลตอบช้าหรือโควตาเต็ม (429) ระบบจะสลับไปยังโมเดลสำรองฟรีค่ายอื่นหรือ Offline Template Engine ให้อัตโนมัติโดยไม่ค้างหน้าจอ
+                  ในโหมดอัตโนมัติ หากโมเดลหลักตอบช้าหรือโควตาเต็ม (429) ระบบจะสลับไปยังโมเดลสำรองฟรีค่ายอื่นให้อัตโนมัติ
                 </p>
               </div>
 
@@ -6568,11 +6923,21 @@ export default function App() {
 
       <WorldCustomizerModal
         draft={customizeDraft}
+        sfwFiltered={settings.contentFilter === 'sfw'}
         onChange={setCustomizeDraft}
         saveAsCopy={saveCustomizedAsCopy}
         onToggleSaveAsCopy={setSaveCustomizedAsCopy}
         onClose={() => setCustomizeDraft(null)}
         onSubmit={handleLaunchCustomizedWorld}
+      />
+
+      <AdultModeDrawer
+        open={showAdultDrawer}
+        matureMode={Boolean(session.matureMode)}
+        profile={session.adultProfile || DEFAULT_ADULT_PROFILE}
+        sfwFiltered={settings.contentFilter === 'sfw'}
+        onClose={() => setShowAdultDrawer(false)}
+        onUpdate={handleUpdateAdultProfile}
       />
 
       <EpisodeRecapModal

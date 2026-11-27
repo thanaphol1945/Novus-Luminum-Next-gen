@@ -13,6 +13,7 @@ import { AnimePortrait } from './AnimePortrait';
 import type { CastMember, CharacterChatMessage, SessionState } from '../types';
 import type { PortraitAnimationSettings } from '../utils/portraitAnimation/types';
 import { EMOTION_PROFILES } from '../data/presets';
+import { getHaremStatusLabelThai, getHeroineArchetypeSpec } from '../utils/haremEngine';
 import { enrichCastMember } from '../utils/npcSimulation/npcEngine';
 
 interface CharacterModeViewProps {
@@ -169,6 +170,14 @@ export const CharacterModeView: React.FC<CharacterModeViewProps> = ({
             <p className="mt-1 text-[11px] text-emerald-300">
               {enriched.relationshipTier} ({enriched.affinity}%)
             </p>
+            {(enriched.haremStatus && enriched.haremStatus !== 'none') || enriched.haremArchetype ? (
+              <p className="mt-0.5 text-[11px] text-pink-300">
+                {getHaremStatusLabelThai(enriched.haremStatus)}
+                {enriched.haremArchetype
+                  ? ` · ${getHeroineArchetypeSpec(enriched.haremArchetype)?.shortLabel || enriched.haremArchetype}`
+                  : ''}
+              </p>
+            ) : null}
           </div>
         </div>
 
@@ -214,6 +223,20 @@ export const CharacterModeView: React.FC<CharacterModeViewProps> = ({
               </div>
             ))}
           </div>
+          {((enriched.jealousy ?? 0) > 0 || (enriched.haremStatus && enriched.haremStatus !== 'none')) && (
+            <div className="pt-1">
+              <div className="flex justify-between text-[10px] text-pink-300">
+                <span>ความหึงหวง (Jealousy)</span>
+                <span className="font-mono text-pink-200">{enriched.jealousy ?? 0}</span>
+              </div>
+              <div className="mt-0.5 h-1.5 overflow-hidden rounded-full bg-white/10">
+                <div
+                  className="h-full rounded-full bg-rose-500 transition-all duration-300"
+                  style={{ width: `${Math.min(100, Math.max(0, enriched.jealousy ?? 0))}%` }}
+                />
+              </div>
+            </div>
+          )}
         </div>
 
         <div className="rounded-xl border border-white/10 bg-black/20 p-2.5">
@@ -248,7 +271,7 @@ export const CharacterModeView: React.FC<CharacterModeViewProps> = ({
         <div className="flex-1 space-y-3 overflow-y-auto p-4">
           {thread.length === 0 ? (
             <div className="rounded-xl border border-dashed border-white/10 bg-black/20 p-5 text-center text-xs text-slate-400">
-              เริ่มพูดคุยกับ {enriched.name} ได้เลย ทั้งในโหมด Offline และ Gemini Free Tier
+              เริ่มพูดคุยกับ {enriched.name} ได้เลย ระบบ AI พร้อมโต้ตอบและบันทึกความสัมพันธ์แบบเรียลไทม์
             </div>
           ) : (
             thread.map((msg) => (

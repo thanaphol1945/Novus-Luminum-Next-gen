@@ -1,20 +1,24 @@
 import { EMOTION_PROFILES } from '../data/presets';
 import type {
+  AdultContentProfile,
   AppSettings,
   CastMember,
   CharacterChatMessage,
   DynamicOpeningResult,
   EmotionKey,
   EpisodeSummary,
+  HaremConfig,
   MapIconKey,
   MapNode,
   SceneVisualKey,
   SessionState,
+  StorytellerGenesisInput,
   SuggestedActionInput,
   SuggestedActionItem,
   TurnResult,
   VoiceToneId,
   WorldConfig,
+  WorldScale,
 } from '../types';
 import { detectEmotionFromText } from '../utils/storyEngine';
 import { resolveDungeonMindCheck } from '../utils/gameSystems';
@@ -158,7 +162,7 @@ async function postJson<T>(
     }
     if (res.status === 403) {
       throw new ApiError(
-        'การเชื่อมต่อถูกปฏิเสธ (403 Forbidden) ระบบพร้อมใช้งานโหมดออฟไลน์ฟรี 100%',
+        'การเชื่อมต่อถูกปฏิเสธ (403 Forbidden) กรุณาตรวจสอบ API Key ใน Settings > Secrets',
         403,
         'PROXY_FORBIDDEN',
       );
@@ -204,6 +208,13 @@ export async function requestAiWorldBuilder(
     compGender: string;
     compVoiceTone?: VoiceToneId | 'auto';
     boundaries: string;
+    worldScale?: WorldScale;
+    outerWorldConcept?: string;
+    powerTags?: string[];
+    universePrompt?: string;
+    unboundCreativity?: boolean;
+    adultProfile?: AdultContentProfile;
+    haremConfig?: HaremConfig;
     settings: AppSettings;
   },
   signal?: AbortSignal,
@@ -215,11 +226,48 @@ export async function requestAiWorldBuilder(
   return data.world;
 }
 
+export async function requestAiStorytellerGenesis(
+  input: StorytellerGenesisInput,
+  settings: AppSettings,
+  signal?: AbortSignal,
+): Promise<{ world: WorldConfig; opening: DynamicOpeningResult }> {
+  const data = await postJson<{ world: WorldConfig; opening: DynamicOpeningResult }>(
+    '/api/gemini/storyteller-genesis',
+    { input, settings },
+    { signal, timeoutMs: 55000 },
+  );
+  const op = data.opening;
+  const emoKey = String(op.emotion || '').toLowerCase() as EmotionKey;
+  const resolvedEmotion: EmotionKey = EMOTION_PROFILES[emoKey]
+    ? emoKey
+    : detectEmotionFromText(op.openingNarration || '', op.mood || '').key;
+
+  return {
+    world: data.world,
+    opening: {
+      scenarioTag: String(op.scenarioTag || 'Storyteller Genesis').trim(),
+      location: String(op.location || data.world.location || 'จุดเริ่มต้น').trim(),
+      mood: String(op.mood || 'ตื่นตัว').trim(),
+      emotion: resolvedEmotion,
+      objective: String(op.objective || data.world.initialObjective || 'ก้าวเข้าสู่เรื่องราว').trim(),
+      openingNarration: String(op.openingNarration || '').trim(),
+      suggestedActions: normalizeSuggestedActions(
+        Array.isArray(op.suggestedActions) && op.suggestedActions.length > 0
+          ? op.suggestedActions
+          : data.world.initialSuggestions || [],
+        [],
+      ),
+      engineLabel: op.engineLabel || 'STORYTELLER GENESIS · GEMINI',
+    },
+  };
+}
+
 export async function requestAiDynamicOpening(
   world: WorldConfig,
   settings: AppSettings,
   previousSnippet = '',
   signal?: AbortSignal,
+  adultProfile?: AdultContentProfile,
 ): Promise<DynamicOpeningResult> {
   const data = await postJson<{ opening: DynamicOpeningResult }>(
     '/api/gemini/dynamic-opening',
@@ -227,6 +275,7 @@ export async function requestAiDynamicOpening(
       world,
       settings,
       previousSnippet,
+      adultProfile: adultProfile || world.adultProfile,
     },
     { signal },
   );

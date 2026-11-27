@@ -1,4 +1,12 @@
 import { TURN_STATE_DELIMITER } from './streamParser.ts';
+import {
+  buildAdultDirectorBlock,
+  getWorldScaleLabelThai,
+  resolveEffectiveAdultProfile,
+} from './adultContent.ts';
+import { buildPowerSynergyDirectorBlock } from './genrePowerEncyclopedia.ts';
+import { buildHaremDirectorBlock } from './haremEngine.ts';
+import type { AdultContentProfile, WorldScale } from '../types.ts';
 
 export const ALLOWED_SCENE_KEYS = new Set([
   'isekai_plaza',
@@ -50,6 +58,7 @@ export function getVoiceToneDirective(rawTone: unknown): string {
 export function buildDialogueDirectives(
   settings: Record<string, unknown> = {},
   matureMode = false,
+  adultProfile?: Partial<AdultContentProfile> | null,
 ): string {
   const proseLength =
     settings.proseLength === 'concise'
@@ -71,11 +80,15 @@ export function buildDialogueDirectives(
   };
   const director =
     directorMap[String(settings.narrativeDirectorStyle || 'balanced')] || directorMap.balanced;
-  const matureDirective = matureMode
-    ? '\n- โหมดผู้ใหญ่ (Adult/Seinen): ตัวละครในฉากผู้ใหญ่ต้องบรรลุนิติภาวะและยินยอมพร้อมใจ ถ่ายทอดโรแมนติกเข้มข้น ดราม่าการเมือง สายดาร์กได้เต็มอรรถรส (ห้ามผู้เยาว์/ไม่ยินยอม/ลามกโจ่งแจ้ง)'
-    : settings.contentFilter === 'sfw'
-      ? '\n- SFW Filter: รักษาเนื้อหาระดับ PG-13 หลีกเลี่ยงความรุนแรงโหดร้ายหรือเนื้อหาทางเพศ'
-      : '';
+  const effectiveAdult = resolveEffectiveAdultProfile({
+    sessionMature: matureMode,
+    sessionProfile: adultProfile,
+    contentFilter: String(settings.contentFilter || 'all'),
+  });
+  const matureDirective = buildAdultDirectorBlock(
+    effectiveAdult,
+    settings.contentFilter === 'sfw',
+  );
   return `- ความยาว: ${proseLength}\n- โทน: ${drama}\n- กำกับ: ${director}\n- รูปแบบ: ใช้ *...* ครอบบรรยาย/การกระทำ และ "..." ครอบบทพูดทุกครั้ง${matureDirective}`;
 }
 
@@ -116,6 +129,8 @@ const SHARED_STATE_JSON_SCHEMA = `{
   "removedItems": [],
   "newCharacters": [],
   "npcKnowledgeReveals": [],
+  "npcRelationshipUpdates": [],
+  "haremEvent": null,
   "discoveredRaces": [],
   "newMemory": "",
   "newLore": null,
@@ -169,8 +184,33 @@ export function buildTurnPromptContext(body: Record<string, unknown>): TurnPromp
   const mapNodes = Array.isArray(mapState.nodes)
     ? (mapState.nodes as Array<Record<string, unknown>>)
     : [];
-  const matureMode = Boolean(session.matureMode || world.isMature);
+  const effectiveAdult = resolveEffectiveAdultProfile({
+    sessionMature: Boolean(session.matureMode),
+    sessionProfile: session.adultProfile as Partial<AdultContentProfile> | undefined,
+    worldMature: Boolean(world.isMature),
+    worldProfile: world.adultProfile as Partial<AdultContentProfile> | undefined,
+    contentFilter: String(settings.contentFilter || 'all'),
+  });
+  const matureMode = effectiveAdult.enabled;
   const dungeonMindEnabled = Boolean(settings.dungeonMindEnabled);
+  const worldScale = getWorldScaleLabelThai(world.worldScale as WorldScale | undefined);
+  const outerWorldConcept = truncateText(world.outerWorldConcept || '', 180);
+  const universePrompt = truncateText(world.universePrompt || '', 260);
+  const unboundCreativity = Boolean(world.unboundCreativity || world.isStorytellerBlank);
+  const powerTags = Array.isArray(world.powerTags) ? (world.powerTags as string[]) : [];
+  const powerSynergyBlock = buildPowerSynergyDirectorBlock(
+    {
+      powerTags,
+      powerSystem: String(world.powerSystem || ''),
+    },
+    Array.isArray(rpg.skills) ? (rpg.skills as Array<{ id: string; name: string; mpCost: number; description: string; powerOrigin?: string; isCrossDiscipline?: boolean }>) : [],
+  );
+  const haremDirectorBlock = buildHaremDirectorBlock({
+    cast: cast as never,
+    harem: session.harem as never,
+    world: world as never,
+    matureMode,
+  });
 
   const worldClock = (session.worldClock || null) as Record<string, unknown> | null;
   const worldEvents = Array.isArray(session.worldEventLedger)
@@ -355,7 +395,7 @@ export function buildTurnPromptContext(body: Record<string, unknown>): TurnPromp
       : '(ไม่มี)';
 
   const baseDirectorContext = `คุณคือผู้กำกับอนิเมะ RPG ของ "Novus Luminum" (Living World Sandbox)
-โลก: ${world.title} (${world.genre || ''}) | กฎ: ${truncateText(world.worldRules || 'สมเหตุสมผล', 180)} | ขอบเขต: ${truncateText(world.worldBoundaries || world.worldRules || '', 180)} | พลัง: ${truncateText(world.powerSystem || '', 140)}
+โลก: ${world.title} (${world.genre || ''}) | สเกล: ${worldScale} | กฎ: ${truncateText(world.worldRules || 'สมเหตุสมผล', 180)} | พลัง: ${truncateText(world.powerSystem || '', 160)}${universePrompt ? `\nอัตลักษณ์จักรวาล: ${universePrompt}` : ''}${outerWorldConcept ? `\nสิ่งที่อยู่นอกโลก/เบื้องหลังมิติ: ${outerWorldConcept}` : ''}${world.worldBoundaries ? `\n${unboundCreativity ? 'แนวทางอ้างอิง' : 'ขอบเขตโลก'}: ${truncateText(world.worldBoundaries, 180)}` : ''}
 เวลาและอากาศโลก: ${clockSummary}
 เผ่าพันธุ์ที่รู้จัก: ${racesSummary}
 ฉาก: ${session.location} | ${mapSummary} | ARC ${session.arcNumber || 1} EP.${session.episodeNumber || 1} (T.${session.turnsInEpisode || 1})
@@ -377,15 +417,18 @@ ${castSummary}
 Lore: ${loreSummary}
 
 กติกา:
-${buildDialogueDirectives(settings, matureMode)}
-- Open-End Sandbox & Anti-Railroading (สำคัญสูงสุด):
+${buildDialogueDirectives(settings, matureMode, effectiveAdult)}
+${unboundCreativity ? '- โหมดอิสระไร้กรอบ (Unbound Creativity): เปิดกว้างเต็มที่ให้เหตุการณ์ขยายสเกล ข้ามมิติ ออกสู่นอกโลก หรือผสานระบบพลังใหม่ๆ ตามความสร้างสรรค์ของผู้เล่นโดยไม่ยึดติดเส้นเรื่องตายตัว\n' : ''}- Open-End Sandbox & Anti-Railroading (สำคัญสูงสุด):
   * ห้ามเขียนบรรยายความคิด คำพูด การตัดสินใจ หรืออารมณ์แทนตัวเอก (ผู้เล่น) เด็ดขาด บรรยายเฉพาะผลลัพธ์ของโลกและปฏิกิริยาของ NPC เท่านั้น
   * ห้ามบังคับผู้เล่นเข้าสู่เส้นทางผู้กล้าหรือภารกิจหลัก ผู้เล่นมีอิสระสวมบทบาทเป็นพ่อค้า ขุนนาง ชาวบ้าน นักสืบ หรือเลือกเมินเฉยต่อเหตุการณ์ใดๆ ก็ได้
   * NPC ต้องรู้เฉพาะสิ่งที่อยู่ในสถานที่เดียวกันหรือได้ยินข่าวลือมาเท่านั้น ห้ามให้ NPC รู้ความลับที่ผู้เล่นทำลับหลัง
 - ฟื้นฟู HP/MP (regenerationSource): ห้ามเพิ่ม hpDelta/mpDelta ฟรี เว้นแต่ผู้เล่นสั่งพัก/นอน/สมาธิ/ใช้น้ำยา/เวทย์ในแชท พร้อมระบุ regenerationSource
 - พัฒนา Stat หลังใช้งาน: ส่ง statMasteryGains ([{stat,amount:5-35,reason}]) + xpDelta (10-45) เมื่อใช้พลัง/ทักษะ
 - นิสัยตัวเอก Dynamic: ส่ง protagonistTraitShifts ([{label,description,delta:10-25,tendency:"bold|cautious|empathetic|cunning|curious",reason}]) เมื่อเห็นบุคลิกชัด
-- NPC ใหม่: ส่ง newCharacters พร้อม hidden profile ครบ (raceName,stats,skills,personalityTraits,backstory,secret,initialEmotion,stance,voiceTone) และ initialKnownFields:["name","appearance"] แล้วเปิดเผยเพิ่มผ่าน npcKnowledgeReveals ตามความสัมพันธ์/บทสนทนา
+- RPG & Power Synergy:
+${powerSynergyBlock}
+  * หากผู้เล่นคิดค้นหรือปลุกสกิลใหม่/ผสานศาสตร์พลังข้ามสาย ให้ส่ง rpgDelta.newSkill:{name,mpCost,description,powerOrigin,isCrossDiscipline:true}
+- NPC ใหม่: ส่ง newCharacters พร้อม hidden profile ครบ (raceName,stats,skills,personalityTraits,backstory,secret,initialEmotion,stance,voiceTone) และ initialKnownFields:["name","appearance"] แล้วเปิดเผยเพิ่มผ่าน npcKnowledgeReveals ตามความสัมพันธ์/บทสนทนา${haremDirectorBlock ? `\n${haremDirectorBlock}` : ''}
 - เผ่าพันธุ์ (discoveredRaces): เมื่อได้ยินเรื่อง อ่านตำรา หรือพบเจอ ให้ส่งพร้อม discoverySource:"heard_rumor"|"read_book"|"encounter"|"lore_study"
 - เควส (rpgDelta.questUpdates): category "personal"|"npc_request"|"world_event", description, giverNpcName, addMilestones, completeMilestones, rewardSummary, updateNote, status
 - อารมณ์ต่อเนื่อง: ระบุ protagonistEmotion และ npcEmotions:{ชื่อNPC:emotion} (blush|warm|angry|action|shock|sad|smirk|mystery|neutral)

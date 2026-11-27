@@ -118,3 +118,76 @@ test('sanitizeServerTurnResult clamps tension, affinityDelta, sceneKey, and nume
   assert.equal(delta.xpDelta, 0);
   assert.equal(delta.goldDelta, 15);
 });
+
+test('buildTurnPromptContext injects universePrompt, outerWorldConcept, unboundCreativity, and multi-axis Adult 18+ directives', () => {
+  const ctx = buildTurnPromptContext({
+    userInput: 'เจรจากับนายหน้าตลาดมืดนอกกำแพงเมือง',
+    mode: 'ic',
+    settings: { contentFilter: 'all', proseLength: 'balanced' },
+    session: {
+      turn: 2,
+      location: 'ตลาดมืดใต้หอคอยดำ',
+      objective: 'สืบหาเส้นทางหลบหนี',
+      tension: 65,
+      matureMode: true,
+      adultProfile: {
+        enabled: true,
+        violence: true,
+        oppression: true,
+        sensual: true,
+        psychological: false,
+        intensity: 'extreme',
+      },
+      world: {
+        title: 'Crimson Chain',
+        genre: 'Dark Fantasy',
+        worldScale: 'multiverse',
+        outerWorldConcept: 'เหนือท้องฟ้ามีทวยเทพภายนอกคอยจับตามองรอยแยกมิติ',
+        universePrompt: 'โทนดาร์กแฟนตาซีดิบเถื่อนและไร้กรอบกฎเกณฑ์ตายตัว',
+        unboundCreativity: true,
+        powerTags: ['เวทมนตร์ & อักขระโบราณ', 'ลมปราณ / ศาสตร์เซียน / มูริม'],
+        worldRules: 'กฎแห่งการอยู่รอดและพันธสัญญาเลือด',
+        protagonist: { name: 'คาเอล', gender: 'ชาย', role: 'นักดาบเร่ร่อน', persona: 'เยือกเย็น' },
+      },
+    },
+  });
+
+  assert.match(ctx.jsonSystemInstruction, /ทวยเทพภายนอก/);
+  assert.match(ctx.jsonSystemInstruction, /Unbound Creativity/);
+  assert.match(ctx.jsonSystemInstruction, /Adult Mode 18\+/);
+  assert.match(ctx.jsonSystemInstruction, /ตลาดมืด|ค้าทาส/);
+  assert.match(ctx.jsonSystemInstruction, /ความล่อแหลมและเสน่หาผู้ใหญ่/);
+  assert.doesNotMatch(ctx.jsonSystemInstruction, /Psychological Grit/);
+});
+
+test('buildTurnPromptContext forces PG-13 SFW filter over mature adultProfile when contentFilter is sfw', () => {
+  const ctx = buildTurnPromptContext({
+    userInput: 'เดินสำรวจลานกลางเมือง',
+    mode: 'ic',
+    settings: { contentFilter: 'sfw' },
+    session: {
+      turn: 1,
+      location: 'ลานน้ำพุ',
+      objective: 'สำรวจ',
+      tension: 20,
+      matureMode: true,
+      adultProfile: {
+        enabled: true,
+        violence: true,
+        oppression: true,
+        sensual: true,
+        psychological: true,
+        intensity: 'extreme',
+      },
+      world: {
+        title: 'Safe Check World',
+        genre: 'Fantasy',
+        worldRules: 'เวทมนตร์ทั่วไป',
+        protagonist: { name: 'ลูนา', gender: 'หญิง', role: 'นักเดินทาง', persona: 'สุภาพ' },
+      },
+    },
+  });
+
+  assert.match(ctx.jsonSystemInstruction, /PG-13/);
+  assert.doesNotMatch(ctx.jsonSystemInstruction, /Sensual\/Mature Romance/);
+});

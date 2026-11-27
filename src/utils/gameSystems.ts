@@ -14,6 +14,10 @@ import type {
   WorldMeter,
 } from '../types';
 import { normalizeSkill } from './simulationEngine';
+import {
+  evaluateCrossPowerTitleAndRole,
+  synthesizeCrossDisciplineFusion,
+} from './genrePowerEncyclopedia';
 
 export function buildDefaultWorldMeters(genre = ''): WorldMeter[] {
   const g = genre.toLowerCase();
@@ -81,24 +85,8 @@ export function buildDefaultEndings(worldTitle: string, companionName?: string):
 }
 
 export function fuseSkills(skillA: RpgSkill, skillB: RpgSkill): RpgSkill {
-  const cleanA = skillA.name.split('[')[0].trim();
-  const cleanB = skillB.name.split('[')[0].trim();
-  const isAlreadyAwakened = Boolean(skillA.awakened || skillB.awakened);
-  const tier: RpgSkill['tier'] = isAlreadyAwakened ? 'Mythic' : 'Awakened';
-  const combinedCost = Math.max(8, Math.round((skillA.mpCost + skillB.mpCost) * 0.72));
-  const prefix = tier === 'Mythic' ? 'มหาศาสตร์' : 'ตื่นรู้';
-
-  return normalizeSkill({
-    id: `skill-fused-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
-    name: `${prefix}: ${cleanA.slice(0, 14)} × ${cleanB.slice(0, 14)}`,
-    mpCost: combinedCost,
-    description: `หลอมรวม "${skillA.name}" เข้ากับ "${skillB.name}" ปลดปล่อยอานุภาพระดับ ${tier} และชิงความได้เปรียบเด็ดขาดในฉาก`,
-    awakened: true,
-    tier,
-    evolutionStage: tier === 'Mythic' ? 'Mythic' : 'Awakened',
-    fusedFrom: [skillA.name, skillB.name],
-    masteryLevel: Math.max(1, Math.round(((skillA.masteryLevel || 1) + (skillB.masteryLevel || 1)) * 0.6)),
-  });
+  const synth = synthesizeCrossDisciplineFusion(skillA, skillB);
+  return normalizeSkill(synth.skill);
 }
 
 export function resolveDungeonMindCheck(
@@ -264,6 +252,11 @@ export function evaluateSystemTitleUnlock(
       bonusLabel: 'MP Cost ลดลง 28% สำหรับสกิลผสาน',
       unlockedAt: stamp,
     };
+  }
+
+  const crossRes = evaluateCrossPowerTitleAndRole(rpg, session);
+  if (crossRes.title && !hasTitle(crossRes.title.name)) {
+    return crossRes.title;
   }
 
   if (turnResult?.dungeonMindCheck?.isCritSuccess && !hasTitle('ผู้เป็นที่รักแห่งโชคชะตา')) {

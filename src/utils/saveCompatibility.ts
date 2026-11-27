@@ -40,6 +40,8 @@ import {
 } from './voiceTone';
 import { createInitialWorldClock } from './worldClock/worldClock';
 import { enrichCastMember, initializeNpcToNpcRelationships } from './npcSimulation/npcEngine';
+import { normalizeAdultProfile } from './adultContent';
+import { buildInitialHaremState, normalizeHaremConfig } from './haremEngine';
 
 export const MAX_ACTIVE_SNAPSHOTS = 35;
 export const MAX_INLINE_CG_SNAPSHOTS = 5;
@@ -251,6 +253,29 @@ export function normalizeWorldConfig(
     worldRules: base.worldRules || fallbackWorld.worldRules,
     worldBoundaries: base.worldBoundaries || base.worldRules || fallbackWorld.worldBoundaries,
     powerSystem: base.powerSystem || fallbackWorld.powerSystem,
+    worldScale: base.worldScale || fallbackWorld.worldScale,
+    outerWorldConcept: base.outerWorldConcept ?? fallbackWorld.outerWorldConcept,
+    universePrompt: base.universePrompt ?? fallbackWorld.universePrompt,
+    powerTags: Array.isArray(base.powerTags) ? base.powerTags : fallbackWorld.powerTags,
+    unboundCreativity: base.unboundCreativity ?? fallbackWorld.unboundCreativity,
+    isStorytellerBlank: base.isStorytellerBlank ?? fallbackWorld.isStorytellerBlank,
+    startingLocationPool: Array.isArray(base.startingLocationPool)
+      ? base.startingLocationPool
+      : fallbackWorld.startingLocationPool,
+    openingHookPool: Array.isArray(base.openingHookPool)
+      ? base.openingHookPool
+      : fallbackWorld.openingHookPool,
+    adultProfile: normalizeAdultProfile(
+      base.adultProfile || fallbackWorld.adultProfile,
+      Boolean(base.isMature || fallbackWorld.isMature),
+    ),
+    haremConfig:
+      base.haremConfig || fallbackWorld.haremConfig
+        ? normalizeHaremConfig(
+            base.haremConfig || fallbackWorld.haremConfig,
+            Boolean((base.haremConfig || fallbackWorld.haremConfig)?.enabled),
+          )
+        : undefined,
     hasCompanion: base.hasCompanion ?? Boolean(normalizedComp),
     protagonist: normalizedPro,
     companion: normalizedComp,
@@ -332,6 +357,10 @@ export function normalizeSession(
           affinity: aff,
           relationshipTier: c.relationshipTier || getRelationshipTier(aff),
           trustNotes: Array.isArray(c.trustNotes) ? c.trustNotes : [],
+          haremStatus: c.haremStatus || 'none',
+          haremArchetype: c.haremArchetype,
+          jealousy: typeof c.jealousy === 'number' ? c.jealousy : 0,
+          haremJoinedTurn: c.haremJoinedTurn,
           knowledgeProfile: {
             ...c.knowledgeProfile,
             knowledgePercent: computeNpcKnowledgePercent(c.knowledgeProfile),
@@ -543,7 +572,23 @@ export function normalizeSession(
     sceneKey,
     sceneCgUrl: raw.sceneCgUrl,
     protagonistEmotion: raw.protagonistEmotion || 'neutral',
-    matureMode: Boolean(raw.matureMode || safeWorld.isMature),
+    matureMode: Boolean(raw.matureMode || safeWorld.isMature || raw.adultProfile?.enabled),
+    adultProfile: normalizeAdultProfile(
+      raw.adultProfile || safeWorld.adultProfile,
+      Boolean(raw.matureMode || safeWorld.isMature),
+    ),
+    harem:
+      raw.harem && typeof raw.harem === 'object'
+        ? {
+            ...buildInitialHaremState(safeWorld),
+            ...raw.harem,
+          }
+        : buildInitialHaremState(safeWorld),
+    activeSpotlightCastId:
+      raw.activeSpotlightCastId && enrichedCast.some((c) => c.id === raw.activeSpotlightCastId)
+        ? raw.activeSpotlightCastId
+        : enrichedCast.find((c) => c.isPrimary)?.id || enrichedCast[0]?.id,
+    storytellerPendingSetup: Boolean(raw.storytellerPendingSetup),
     rpg: normalizedRpg,
     cast: enrichedCast,
     races: normalizedRaces,
@@ -670,6 +715,19 @@ export function restoreSessionFromSnapshot(
     sceneKey: snap.sceneKey,
     sceneCgUrl: snap.sceneCgUrl,
     matureMode: typeof snap.matureMode === 'boolean' ? snap.matureMode : current.matureMode,
+    adultProfile: snap.adultProfile
+      ? normalizeAdultProfile(snap.adultProfile, Boolean(snap.matureMode ?? current.matureMode))
+      : current.adultProfile,
+    harem: snap.harem
+      ? {
+          ...snap.harem,
+        }
+      : current.harem,
+    activeSpotlightCastId:
+      snap.activeSpotlightCastId ||
+      restoredCast.find((c) => c.isPrimary)?.id ||
+      restoredCast[0]?.id,
+    storytellerPendingSetup: false,
     items: Array.isArray(snap.items) ? [...snap.items] : [...(current.items || [])],
     cast: restoredCast,
     races: Array.isArray(snap.races)

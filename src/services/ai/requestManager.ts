@@ -5,7 +5,7 @@ import {
 } from '../../utils/aiProviders';
 import { TtlResponseCache } from './responseCache';
 
-export type AiEngineSource = 'gemini' | 'offline';
+export type AiEngineSource = 'gemini';
 
 export interface ProviderHealthStatus {
   configured: boolean;
@@ -38,28 +38,25 @@ export interface AiRuntimeSnapshot {
   lastFallbackReason: string;
 }
 
-export interface ExecuteWithFallbackOptions<T> {
-  mode: FreeAiMode;
-  aiEnabled: boolean;
+export interface ExecuteAiOptions<T> {
+  mode?: FreeAiMode;
+  aiEnabled?: boolean;
   cacheKey?: string;
   cacheTtlMs?: number;
   signal?: AbortSignal;
   remoteCall: () => Promise<T>;
-  offlineFallback: () => T | Promise<T>;
 }
 
-export interface ExecuteWithFallbackResult<T> {
+export interface ExecuteAiResult<T> {
   data: T;
   source: AiEngineSource;
-  fallbackReason?: string;
   fromCache?: boolean;
 }
 
 export function resolveNormalizedFreeMode(
   settings?: Pick<AppSettings, 'aiEnabled' | 'freeAiMode'> | null,
 ): FreeAiMode {
-  if (!settings || !settings.aiEnabled) return 'offline';
-  return resolveFreeAiMode(settings.freeAiMode);
+  return resolveFreeAiMode(settings?.freeAiMode);
 }
 
 export class AiRequestManager {
@@ -71,7 +68,7 @@ export class AiRequestManager {
   private serverAiConfigured: boolean | null = null;
   private configuredProviders: AiProviderId[] = [];
   private providerStatuses: Partial<Record<AiProviderId, ProviderHealthStatus>> = {};
-  private lastModeUsed: AiEngineSource = 'offline';
+  private lastModeUsed: AiEngineSource = 'gemini';
   private lastFallbackReason = '';
   private readonly cache: TtlResponseCache<unknown>;
   private readonly listeners = new Set<(snap: AiRuntimeSnapshot) => void>();
@@ -121,7 +118,6 @@ export class AiRequestManager {
           Number.isFinite(minRemaining) && minRemaining > 0 ? minRemaining : 60_000,
         );
       } else if (this.cooldownUntil > 0) {
-        // Another configured provider is ready -> clear stale client cooldown
         this.cooldownUntil = 0;
         this.cooldownReason = '';
       }
@@ -216,7 +212,7 @@ export class AiRequestManager {
     }
   }
 
-  private classifyFallbackTrigger(err: unknown): {
+  private classifyErrorStatus(err: unknown): {
     shouldCooldown: boolean;
     cooldownMs: number;
     reason: string;
@@ -234,7 +230,7 @@ export class AiRequestManager {
       return {
         shouldCooldown: true,
         cooldownMs: e?.retryAfterMs || 60_000,
-        reason: 'โควตา Free Tier ทุกโมเดลที่ตั้งค่าไว้เต็มชั่วคราว — ใช้ Offline Engine อัตโนมัติ',
+        reason: 'โควตา Free Tier เต็มชั่วคราว',
       };
     }
     if (
@@ -247,59 +243,31 @@ export class AiRequestManager {
       return {
         shouldCooldown: true,
         cooldownMs: 120_000,
-        reason: 'ไม่มี Free AI API Key ที่พร้อมใช้งาน — ใช้ Offline Engine อัตโนมัติ',
+        reason: 'API Key ของ Free AI ยังไม่พร้อมใช้งาน',
       };
     }
     if (status === 503 || status === 504 || code === 'AI_SERVICE_BUSY' || code === 'AI_TIMEOUT') {
       return {
         shouldCooldown: true,
         cooldownMs: 35_000,
-        reason: 'โมเดล Free Tier ตอบสนองช้าหรือหนาแน่น — ใช้ Offline Engine อัตโนมัติ',
+        reason: 'โมเดล Free Tier ตอบสนองช้าหรือหนาแน่นชั่วคราว',
       };
     }
     return {
       shouldCooldown: false,
       cooldownMs: 0,
-      reason: 'ไม่สามารถเชื่อมต่อระบบออนไลน์ — ใช้ Offline Engine อัตโนมัติ',
+      reason: 'ไม่สามารถเชื่อมต่อระบบ AI ได้',
     };
   }
 
-  async execute<T>(options: ExecuteWithFallbackOptions<T>): Promise<ExecuteWithFallbackResult<T>> {
-    const {
-      mode,
-      aiEnabled,
-      cacheKey,
-      cacheTtlMs,
-      signal,
-      remoteCall,
-      offlineFallback,
-    } = options;
+  async execute<T>(options: ExecuteAiOptions<T>): Promise<ExecuteAiResult<T>> {
+    const { cacheKey, cacheTtlMs, signal, remoteCall } = options;
 
     if (cacheKey) {
       const cached = this.cache.get(cacheKey) as T | undefined;
       if (cached !== undefined) {
         return { data: cached, source: 'gemini', fromCache: true };
       }
-    }
-
-    const useOfflineDirectly =
-      !aiEnabled ||
-      mode === 'offline' ||
-      this.serverAiConfigured === false ||
-      this.isCooldownActive();
-
-    if (useOfflineDirectly) {
-      const reason =
-        !aiEnabled || mode === 'offline'
-          ? ''
-          : this.serverAiConfigured === false
-            ? 'ยังไม่ได้ตั้งค่าคีย์ Free AI บนเซิร์ฟเวอร์'
-            : this.cooldownReason || 'อยู่ในช่วง Cooldown หลังโควตาเต็ม';
-      this.lastModeUsed = 'offline';
-      this.lastFallbackReason = reason;
-      this.emit();
-      const data = await offlineFallback();
-      return { data, source: 'offline', fallbackReason: reason || undefined };
     }
 
     await this.acquireSlot(signal);
@@ -309,35 +277,27 @@ export class AiRequestManager {
         this.cache.set(cacheKey, data, cacheTtlMs);
       }
       this.lastModeUsed = 'gemini';
+      this.cooldownUntil = 0;
+      this.cooldownReason = '';
       this.lastFallbackReason = '';
       this.emit();
       return { data, source: 'gemini' };
     } catch (err) {
-      if (
-        err instanceof DOMException &&
-        err.name === 'AbortError'
-      ) {
+      if (err instanceof DOMException && err.name === 'AbortError') {
         throw err;
       }
       if (err instanceof Error && (err.name === 'AbortError' || /USER_ABORTED/i.test(err.message))) {
         throw err;
       }
 
-      const info = this.classifyFallbackTrigger(err);
+      const info = this.classifyErrorStatus(err);
       if (info.shouldCooldown) {
         this.enterCooldown(info.reason, info.cooldownMs);
       } else {
         this.lastFallbackReason = info.reason;
+        this.emit();
       }
-      this.lastModeUsed = 'offline';
-      this.emit();
-
-      const fallbackData = await offlineFallback();
-      return {
-        data: fallbackData,
-        source: 'offline',
-        fallbackReason: info.reason,
-      };
+      throw err;
     } finally {
       this.releaseSlot();
     }

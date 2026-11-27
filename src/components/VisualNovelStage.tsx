@@ -64,6 +64,7 @@ interface VisualNovelStageProps {
   onToggleAmbient: () => void;
   onUploadPortrait: (charKey: string, dataUrl: string) => void;
   onClearPortrait: (charKey: string) => void;
+  onSwitchSpotlight?: (charId: string) => void;
   renderFormattedText: (text: string) => React.ReactNode;
 }
 
@@ -98,6 +99,7 @@ export const VisualNovelStage: React.FC<VisualNovelStageProps> = ({
   onToggleAmbient,
   onUploadPortrait,
   onClearPortrait,
+  onSwitchSpotlight,
   renderFormattedText,
 }) => {
   const narratorMessages = session.messages.filter((m) => m.sender === 'narrator');
@@ -175,7 +177,11 @@ export const VisualNovelStage: React.FC<VisualNovelStageProps> = ({
       ? session.messages[activeMsgGlobalIndex - 1]
       : null;
 
-  const primaryCast = session.cast[0] || null;
+  const primaryCast =
+    session.cast.find((c) => c.id === session.activeSpotlightCastId) ||
+    session.cast.find((c) => c.isPrimary) ||
+    session.cast[0] ||
+    null;
   const targetPortraitKey = primaryCast ? primaryCast.id : 'protagonist';
   const activeMapNode =
     (session.map?.nodes || []).find((n) => n.id === session.map?.currentNodeId) || null;
@@ -378,6 +384,27 @@ export const VisualNovelStage: React.FC<VisualNovelStageProps> = ({
                     }
                   </span>
                 </div>
+                {session.cast.length > 1 && onSwitchSpotlight && (
+                  <div className="flex flex-wrap items-center gap-1 pt-1">
+                    {session.cast.slice(0, 6).map((c) => {
+                      const active = primaryCast?.id === c.id;
+                      return (
+                        <button
+                          key={c.id}
+                          type="button"
+                          onClick={() => onSwitchSpotlight(c.id)}
+                          className={`px-2 py-0.5 rounded-md text-[11px] border transition-colors ${
+                            active
+                              ? 'bg-rose-500/25 border-rose-400/70 text-white font-medium'
+                              : 'bg-black/50 border-white/12 text-slate-300 hover:text-white'
+                          }`}
+                        >
+                          {c.name}
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
                 {precedingPlayerMsg && (
                   <div className="text-xs text-violet-200/90 pt-1 line-clamp-1">
                     คุณ: {precedingPlayerMsg.text}

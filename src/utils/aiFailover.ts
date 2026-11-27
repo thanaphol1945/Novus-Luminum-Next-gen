@@ -194,6 +194,9 @@ export function getProviderApiKey(
   env: Record<string, string | undefined> = process.env,
 ): string {
   const spec = FREE_PROVIDER_SPECS[provider];
+  if (provider === 'gemini') {
+    return (env[spec.envVar] || env.GOOGLE_API_KEY || '').trim();
+  }
   return (env[spec.envVar] || '').trim();
 }
 
@@ -249,7 +252,6 @@ export interface FreeModelAttempt {
 
 /**
  * Builds the prioritized list of free-tier model attempts for a request:
- * - In `'offline'` mode: empty array (never hits network).
  * - In `'gemini'` mode: only configured & non-cooled Gemini free models.
  * - In `'auto'` mode: user's preferred free model first (if available), followed by
  *   cross-company failover across configured free providers (Gemini, Groq, OpenRouter :free,
@@ -262,7 +264,6 @@ export function buildFreeModelAttemptOrder(params: {
   now?: number;
 }): FreeModelAttempt[] {
   const { mode, preferredModel, env = process.env, now = Date.now() } = params;
-  if (mode === 'offline') return [];
 
   const resolvedModelId = resolveFreeModel(preferredModel);
   const preferredSpec = getFreeModelSpec(resolvedModelId);
