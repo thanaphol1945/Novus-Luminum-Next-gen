@@ -74,11 +74,11 @@ const ALLOWED_EMOTION_KEYS = new Set([
   'neutral',
 ]);
 
-const GEMINI_REQUEST_TIMEOUT_MS = 26000;
-const PROVIDER_REQUEST_TIMEOUT_MS = 28000;
-const STREAM_FIRST_CHUNK_MS = 20000;
-const STREAM_IDLE_CHUNK_MS = 18000;
-const STREAM_TOTAL_MS = 48000;
+const GEMINI_REQUEST_TIMEOUT_MS = 30000;
+const PROVIDER_REQUEST_TIMEOUT_MS = 32000;
+const STREAM_FIRST_CHUNK_MS = 26000;
+const STREAM_IDLE_CHUNK_MS = 22000;
+const STREAM_TOTAL_MS = 60000;
 
 const OPENING_SCENARIO_SEEDS = [
   'เหตุการณ์ไม่คาดฝันยามค่ำคืนหรือช่วงพลบค่ำที่เปลี่ยนบรรยากาศทันที',
@@ -1126,12 +1126,12 @@ ${buildDialogueDirectives(settings, effectiveAdult.enabled, effectiveAdult)}
 
       const firstChunkMs =
         targetDepth === 'high' || attempt.spec.isReasoningModel
-          ? 24000
+          ? 32000
           : attempt.model === 'gemini-3.1-flash-lite'
-            ? 14000
+            ? 24000
             : STREAM_FIRST_CHUNK_MS;
       const totalMs =
-        targetDepth === 'high' || attempt.spec.isReasoningModel ? 52000 : STREAM_TOTAL_MS;
+        targetDepth === 'high' || attempt.spec.isReasoningModel ? 68000 : STREAM_TOTAL_MS;
 
       const streamAc = new AbortController();
       const onExternalAbort = () => streamAc.abort(ac.signal.reason);
@@ -1329,7 +1329,8 @@ ${buildDialogueDirectives(settings, effectiveAdult.enabled, effectiveAdult)}
       for (let i = 0; i < attempts.length; i += 1) {
         const attempt = attempts[i];
         const depthForAttempt =
-          attempt.provider === 'gemini' && attempt.model === 'gemini-3.1-flash-lite'
+          attempt.provider === 'gemini' &&
+          (attempt.model === 'gemini-3.1-flash-lite' || i > 0)
             ? 'low'
             : effectiveDepth;
 

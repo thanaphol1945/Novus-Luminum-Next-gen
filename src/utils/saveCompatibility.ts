@@ -42,6 +42,7 @@ import { createInitialWorldClock } from './worldClock/worldClock';
 import { enrichCastMember, initializeNpcToNpcRelationships } from './npcSimulation/npcEngine';
 import { normalizeAdultProfile } from './adultContent';
 import { buildInitialHaremState, normalizeHaremConfig } from './haremEngine';
+import { buildInitialFamilyTree } from './relationships/familyTreeEngine';
 
 export const MAX_ACTIVE_SNAPSHOTS = 35;
 export const MAX_INLINE_CG_SNAPSHOTS = 5;
@@ -297,8 +298,18 @@ export function normalizeSession(
   const arcNumber = Math.max(1, Math.round(toFiniteNumber(raw.arcNumber, 1)));
   const episodeNumber = Math.max(1, Math.round(toFiniteNumber(raw.episodeNumber, 1)));
   const turnsInEpisode = Math.max(1, Math.round(toFiniteNumber(raw.turnsInEpisode, 1)));
+  const coerceDisplayText = (val: unknown): string => {
+    if (typeof val === 'string') return val.trim();
+    if (val && typeof val === 'object') {
+      const obj = val as Record<string, unknown>;
+      const candidate =
+        obj.name ?? obj.title ?? obj.label ?? obj.summary ?? obj.text ?? obj.description;
+      if (typeof candidate === 'string' && candidate.trim()) return candidate.trim();
+    }
+    return '';
+  };
   const safeItems = Array.isArray(raw.items)
-    ? raw.items.filter((item): item is string => typeof item === 'string' && item.trim().length > 0)
+    ? raw.items.map(coerceDisplayText).filter((item) => item.length > 0)
     : [];
   const safeLocation = raw.location || safeWorld.location || 'จุดเริ่มต้น';
   const sceneKey = resolveSceneBackdrop(raw.sceneKey, safeWorld, safeLocation).key;
@@ -333,7 +344,9 @@ export function normalizeSession(
             mood: c.mood || 'สังเกตการณ์',
             affinity: aff,
             relationshipTier: c.relationshipTier || getRelationshipTier(aff),
-            trustNotes: Array.isArray(c.trustNotes) ? c.trustNotes : [],
+            trustNotes: Array.isArray(c.trustNotes)
+              ? c.trustNotes.map(coerceDisplayText).filter(Boolean)
+              : [],
             isPrimary: c.isPrimary,
             stance: c.stance,
             secret: c.secret,
@@ -342,7 +355,9 @@ export function normalizeSession(
             genre: safeWorld.genre,
             stats: c.stats,
             skills: c.skills,
-            personalityTraits: c.personalityTraits,
+            personalityTraits: Array.isArray(c.personalityTraits)
+              ? c.personalityTraits.map(coerceDisplayText).filter(Boolean)
+              : c.personalityTraits,
             backstory: c.backstory,
             initialEmotion: c.currentEmotion || 'neutral',
             initialKnownFields: c.knowledgeProfile?.knownFields,
@@ -356,7 +371,12 @@ export function normalizeSession(
           portraitUrl: resolvedPortrait,
           affinity: aff,
           relationshipTier: c.relationshipTier || getRelationshipTier(aff),
-          trustNotes: Array.isArray(c.trustNotes) ? c.trustNotes : [],
+          trustNotes: Array.isArray(c.trustNotes)
+            ? c.trustNotes.map(coerceDisplayText).filter(Boolean)
+            : [],
+          personalityTraits: Array.isArray(c.personalityTraits)
+            ? c.personalityTraits.map(coerceDisplayText).filter(Boolean)
+            : c.personalityTraits,
           haremStatus: c.haremStatus || 'none',
           haremArchetype: c.haremArchetype,
           jealousy: typeof c.jealousy === 'number' ? c.jealousy : 0,
@@ -604,7 +624,9 @@ export function normalizeSession(
     unlockedEndings: Array.isArray(raw.unlockedEndings) ? raw.unlockedEndings : [],
     turnSnapshots: pruneSnapshotsForStorage(raw.turnSnapshots),
     affinityHistory: Array.isArray(raw.affinityHistory) ? raw.affinityHistory : [],
-    memories: Array.isArray(raw.memories) ? raw.memories : [],
+    memories: Array.isArray(raw.memories)
+      ? raw.memories.map(coerceDisplayText).filter(Boolean)
+      : [],
     memoryAnchors: Array.isArray(raw.memoryAnchors) ? raw.memoryAnchors : [],
     worldMeters,
     lorebook: Array.isArray(raw.lorebook) ? raw.lorebook : [],
@@ -614,6 +636,17 @@ export function normalizeSession(
     worldEventLedger: Array.isArray(raw.worldEventLedger) ? raw.worldEventLedger : [],
     consequenceFlags: Array.isArray(raw.consequenceFlags) ? raw.consequenceFlags : [],
     storyBranches: Array.isArray(raw.storyBranches) ? raw.storyBranches : [],
+    familyTree:
+      raw.familyTree && Array.isArray(raw.familyTree.nodes)
+        ? {
+            ...raw.familyTree,
+            nodes: raw.familyTree.nodes.map((n) => ({ ...n, traits: [...(n.traits || [])] })),
+            edges: Array.isArray(raw.familyTree.edges)
+              ? raw.familyTree.edges.map((e) => ({ ...e }))
+              : [],
+          }
+        : buildInitialFamilyTree(safeWorld, enrichedCast, turn),
+    eventBusLogs: Array.isArray(raw.eventBusLogs) ? raw.eventBusLogs : [],
     characterChats:
       raw.characterChats && typeof raw.characterChats === 'object' ? raw.characterChats : {},
     suggestedActions: normalizeSuggestedActions(
@@ -728,12 +761,32 @@ export function restoreSessionFromSnapshot(
       restoredCast.find((c) => c.isPrimary)?.id ||
       restoredCast[0]?.id,
     storytellerPendingSetup: false,
-    items: Array.isArray(snap.items) ? [...snap.items] : [...(current.items || [])],
+    items: (Array.isArray(snap.items) ? snap.items : current.items || [])
+      .map((item) =>
+        typeof item === 'string'
+          ? item.trim()
+          : item && typeof item === 'object'
+            ? String((item as Record<string, unknown>).name || '').trim()
+            : '',
+      )
+      .filter(Boolean),
     cast: restoredCast,
     races: Array.isArray(snap.races)
       ? snap.races.map((r) => ({ ...r, traits: [...(r.traits || [])] }))
       : current.races,
-    memories: Array.isArray(snap.memories) ? [...snap.memories] : [...(current.memories || [])],
+    memories: (Array.isArray(snap.memories) ? snap.memories : current.memories || [])
+      .map((mem) =>
+        typeof mem === 'string'
+          ? mem.trim()
+          : mem && typeof mem === 'object'
+            ? String(
+                (mem as Record<string, unknown>).summary ||
+                  (mem as Record<string, unknown>).name ||
+                  '',
+              ).trim()
+            : '',
+      )
+      .filter(Boolean),
     memoryAnchors: Array.isArray(snap.memoryAnchors)
       ? snap.memoryAnchors.map((a) => ({ ...a }))
       : current.memoryAnchors || [],
@@ -802,6 +855,16 @@ export function restoreSessionFromSnapshot(
     storyBranches: Array.isArray(snap.storyBranches)
       ? snap.storyBranches.map((b) => ({ ...b }))
       : current.storyBranches || [],
+    familyTree: snap.familyTree
+      ? {
+          ...snap.familyTree,
+          nodes: snap.familyTree.nodes.map((n) => ({ ...n, traits: [...(n.traits || [])] })),
+          edges: snap.familyTree.edges.map((e) => ({ ...e })),
+        }
+      : current.familyTree,
+    eventBusLogs: Array.isArray(snap.eventBusLogs)
+      ? snap.eventBusLogs.map((log) => ({ ...log, cascades: [...(log.cascades || [])] }))
+      : current.eventBusLogs || [],
     suggestedActions: normalizeSuggestedActions(
       (snap.suggestedActions || current.suggestedActions) as SuggestedActionInput[],
       restoredSkills,

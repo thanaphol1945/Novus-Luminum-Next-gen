@@ -130,6 +130,8 @@ const SHARED_STATE_JSON_SCHEMA = `{
   "newCharacters": [],
   "npcKnowledgeReveals": [],
   "npcRelationshipUpdates": [],
+  "familyUpdates": [],
+  "npcRelationUpdates": [],
   "haremEvent": null,
   "discoveredRaces": [],
   "newMemory": "",
@@ -394,6 +396,21 @@ export function buildTurnPromptContext(body: Record<string, unknown>): TurnPromp
           .join(', ')
       : '(ไม่มี)';
 
+  const rawFamily = (session.familyTree || null) as {
+    clanName?: string;
+    lineageRank?: string;
+    members?: Array<Record<string, unknown>>;
+    nodes?: Array<Record<string, unknown>>;
+  } | null;
+  const familyMembers = rawFamily?.members || rawFamily?.nodes || [];
+  const familySummary =
+    rawFamily && familyMembers.length > 0
+      ? `${rawFamily.clanName || 'ตระกูลหลัก'} (${rawFamily.lineageRank || 'ตั้งต้น'}): ${familyMembers
+          .slice(0, 8)
+          .map((m) => `${m.name}[${m.roleTitle || 'ญาติ'},${m.status || 'alive'}]`)
+          .join(', ')}`
+      : '(ยังไม่มีเครือญาติเพิ่ม)';
+
   const baseDirectorContext = `คุณคือผู้กำกับอนิเมะ RPG ของ "Novus Luminum" (Living World Sandbox)
 โลก: ${world.title} (${world.genre || ''}) | สเกล: ${worldScale} | กฎ: ${truncateText(world.worldRules || 'สมเหตุสมผล', 180)} | พลัง: ${truncateText(world.powerSystem || '', 160)}${universePrompt ? `\nอัตลักษณ์จักรวาล: ${universePrompt}` : ''}${outerWorldConcept ? `\nสิ่งที่อยู่นอกโลก/เบื้องหลังมิติ: ${outerWorldConcept}` : ''}${world.worldBoundaries ? `\n${unboundCreativity ? 'แนวทางอ้างอิง' : 'ขอบเขตโลก'}: ${truncateText(world.worldBoundaries, 180)}` : ''}
 เวลาและอากาศโลก: ${clockSummary}
@@ -402,6 +419,7 @@ export function buildTurnPromptContext(body: Record<string, unknown>): TurnPromp
 เป้าหมาย: ${session.objective}
 ไอเทม(${currentItemsCount}/${maxInvSlots}): ${Array.isArray(session.items) && session.items.length ? (session.items as string[]).join(', ') : 'ไม่มี'}
 เศรษฐกิจ: ${economySummary} | การเมือง: ${politicsSummary}
+สายเลือด & ตระกูล: ${familySummary}
 เหตุการณ์โลก (World Event Ledger):
 ${eventsSummary}
 ผลพวงที่เกิดขึ้นแล้ว (Consequence Flags): ${flagsSummary}
@@ -432,7 +450,7 @@ ${powerSynergyBlock}
 - เผ่าพันธุ์ (discoveredRaces): เมื่อได้ยินเรื่อง อ่านตำรา หรือพบเจอ ให้ส่งพร้อม discoverySource:"heard_rumor"|"read_book"|"encounter"|"lore_study"
 - เควส (rpgDelta.questUpdates): category "personal"|"npc_request"|"world_event", description, giverNpcName, addMilestones, completeMilestones, rewardSummary, updateNote, status
 - อารมณ์ต่อเนื่อง: ระบุ protagonistEmotion และ npcEmotions:{ชื่อNPC:emotion} (blush|warm|angry|action|shock|sad|smirk|mystery|neutral)
-- ระวังกระเป๋า (${currentItemsCount}/${maxInvSlots}) | ส่ง suggestedActions 3 ข้อเสมอ
+- ระวังกระเป๋า (${currentItemsCount}/${maxInvSlots}) | newItems/removedItems ให้ส่งเป็น array ของชื่อไอเทมสั้นๆ (string เท่านั้น ห้ามส่งเป็น object) | ส่ง suggestedActions 3 ข้อเสมอ
 ${dungeonMindEnabled ? '- Dungeon Mind เปิดอยู่: ส่ง dungeonMindTrigger:{stat,dc:10-16,reason} เมื่อการกระทำเสี่ยง' : ''}`;
 
   const recentHistory = messages
@@ -477,13 +495,41 @@ function toSafeInt(val: unknown, fallback: number): number {
   return fallback;
 }
 
+function coerceToText(val: unknown): string {
+  if (typeof val === 'string') return val.trim();
+  if (typeof val === 'number' || typeof val === 'boolean') return String(val).trim();
+  if (val && typeof val === 'object') {
+    const obj = val as Record<string, unknown>;
+    const candidate =
+      obj.name ?? obj.title ?? obj.label ?? obj.summary ?? obj.text ?? obj.description;
+    if (typeof candidate === 'string' && candidate.trim()) {
+      return candidate.trim();
+    }
+  }
+  return '';
+}
+
+function coerceToStringArray(val: unknown): string[] {
+  if (!Array.isArray(val)) return [];
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const entry of val) {
+    const text = coerceToText(entry);
+    if (text && !seen.has(text)) {
+      seen.add(text);
+      out.push(text);
+    }
+  }
+  return out;
+}
+
 export function sanitizeServerTurnResult(
   parsed: Record<string, unknown>,
   engineLabel: string,
   fallbackTension = 35,
 ): Record<string, unknown> {
   const out: Record<string, unknown> = { ...parsed };
-  out.narration = String(parsed.narration || '').trim();
+  out.narration = coerceToText(parsed.narration);
 
   const emoRaw = String(parsed.emotion || '').toLowerCase();
   out.emotion = ALLOWED_EMOTION_KEYS.has(emoRaw) ? emoRaw : 'neutral';
@@ -500,14 +546,68 @@ export function sanitizeServerTurnResult(
   out.tension = Math.max(0, Math.min(100, toSafeInt(parsed.tension, fallbackTension)));
   out.affinityDelta = Math.max(-15, Math.min(15, toSafeInt(parsed.affinityDelta, 0)));
 
+  for (const strKey of [
+    'mood',
+    'location',
+    'objective',
+    'relationshipNote',
+    'newMemory',
+    'sfxCallout',
+  ] as const) {
+    if (parsed[strKey] !== undefined && parsed[strKey] !== null) {
+      out[strKey] = coerceToText(parsed[strKey]);
+    }
+  }
+  if (parsed.regenerationSource !== undefined) {
+    const regen = coerceToText(parsed.regenerationSource);
+    out.regenerationSource = regen || null;
+  }
+
+  if (parsed.newItems !== undefined) {
+    out.newItems = coerceToStringArray(parsed.newItems);
+  }
+  if (parsed.removedItems !== undefined) {
+    out.removedItems = coerceToStringArray(parsed.removedItems);
+  }
+
+  if (Array.isArray(parsed.newCharacters)) {
+    out.newCharacters = parsed.newCharacters.map((rawChar) => {
+      if (!rawChar || typeof rawChar !== 'object') return rawChar;
+      const ch = rawChar as Record<string, unknown>;
+      return {
+        ...ch,
+        name: coerceToText(ch.name),
+        role: coerceToText(ch.role),
+        appearance: coerceToText(ch.appearance),
+        mood: coerceToText(ch.mood),
+        personalityTraits:
+          ch.personalityTraits !== undefined ? coerceToStringArray(ch.personalityTraits) : undefined,
+      };
+    });
+  }
+
   if (parsed.rpgDelta && typeof parsed.rpgDelta === 'object') {
     const rawDelta = parsed.rpgDelta as Record<string, unknown>;
+    const rawSkill =
+      rawDelta.newSkill && typeof rawDelta.newSkill === 'object'
+        ? (rawDelta.newSkill as Record<string, unknown>)
+        : null;
     out.rpgDelta = {
       ...rawDelta,
       hpDelta: toSafeInt(rawDelta.hpDelta, 0),
       mpDelta: toSafeInt(rawDelta.mpDelta, 0),
       xpDelta: Math.max(0, toSafeInt(rawDelta.xpDelta, 0)),
       goldDelta: toSafeInt(rawDelta.goldDelta, 0),
+      ...(rawSkill
+        ? {
+            newSkill: {
+              ...rawSkill,
+              name: coerceToText(rawSkill.name),
+              description: coerceToText(rawSkill.description),
+              mpCost: Math.max(0, toSafeInt(rawSkill.mpCost, 10)),
+            },
+          }
+        : {}),
     };
   }
 

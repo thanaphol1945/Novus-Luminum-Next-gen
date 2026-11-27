@@ -1,52 +1,39 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
-  Award,
-  Backpack,
   BookOpen,
   BookText,
-  CheckCircle2,
-  Circle,
-  Coins,
   Compass,
   Dices,
-  Download,
   Film,
-  Flame,
-  FolderOpen,
   Heart,
   History,
   Landmark,
   LayoutGrid,
   List,
-  Lock,
   Map as MapIcon,
   MapPin,
-  Paintbrush,
-  Palette,
   Pencil,
   Pin,
   Play,
   Plus,
   RefreshCw,
   RotateCcw,
-  Save,
   Send,
   Settings,
   Sparkles,
   Trash2,
-  TrendingUp,
   Trophy,
   Tv,
-  Upload,
   User,
+  Users,
   Volume2,
   VolumeX,
   X,
 } from 'lucide-react';
 import { AchievementsPanel, AchievementUnlockModal, GlobalAchievementsModal } from './components/AchievementsPanel';
-import { AdultModeDrawer } from './components/AdultModeDrawer';
 import { AnimePortrait } from './components/AnimePortrait';
+import { CharacterTabView } from './components/character/CharacterTabView';
 import { CharacterModeView } from './components/CharacterModeView';
 import { ConfirmActionModal } from './components/ConfirmActionModal';
 import { DiscoverView } from './components/DiscoverView';
@@ -55,19 +42,19 @@ import { EpisodeRecapModal } from './components/EpisodeRecapModal';
 import { LightNovelView } from './components/LightNovelView';
 import { MangaStage } from './components/MangaStage';
 import { PlayHistoryView } from './components/PlayHistoryView';
-import { PortraitAnimationSettingsSection } from './components/portrait/PortraitAnimationSettingsSection';
+import { RelationshipsTabView } from './components/relationships/RelationshipsTabView';
+import { SettingsWorkspaceView } from './components/settings/SettingsWorkspaceView';
 import { StorytellerGenesisBar } from './components/StorytellerGenesisBar';
-import { SystemFusionPanel } from './components/SystemFusionPanel';
 import { VisualNovelStage } from './components/VisualNovelStage';
 import { WorldClockBar, WorldEventsLedgerView } from './components/WorldClockAndLedgerBar';
 import { WorldMapAtlas } from './components/WorldMapAtlas';
 import { WorldCreatorModal, WorldCustomizerModal } from './components/WorldModals';
 import {
   APP_NAME,
-  DEFAULT_SETTINGS,
   EMOTION_PROFILES,
   PRESET_WORLDS,
 } from './data/presets';
+import { useStudioPersistence } from './hooks/useStudioPersistence';
 import {
   ApiError,
   aiRequestManager,
@@ -82,6 +69,7 @@ import {
   requestAiSceneCg,
   requestAiStorytellerGenesis,
   requestAiSuggestions,
+  requestAiTurn,
   requestAiTurnStream,
   resetAiCooldown,
 } from './services/api';
@@ -90,17 +78,11 @@ import {
   type AiRuntimeSnapshot,
 } from './services/ai/requestManager';
 import {
-  FREE_MODEL_CATALOG,
-  FREE_PROVIDER_ORDER,
   FREE_PROVIDER_SPECS,
   getFreeModelSpec,
-  resolveFreeAiMode,
-  resolveFreeModel,
 } from './utils/aiProviders';
 import {
   createFullBackupPayload,
-  idbGetItem,
-  idbSetItem,
   recoverCorruptedSaveJson,
   stripSensitiveFields,
   validateImportedBackup,
@@ -114,27 +96,26 @@ import type {
   DiceCheckResult,
   EmotionKey,
   EpisodeSummary,
+  FamilyNode,
+  FamilyRelationType,
   FloatingStatPopup,
-  HaremTone,
+  GenderOption,
   InputMode,
   MapIconKey,
   MapNode,
   MemoryAnchor,
   PlayHistoryItem,
-  PlayViewMode,
-  QuestCategory,
   RpgState,
   RpgStats,
   SaveSlot,
   SceneVisualKey,
   SessionState,
+  StoryDomainEvent,
   StoryMessage,
   StoryTab,
   StorytellerGenesisInput,
-  StudioCredits,
   SubLocationDistrictType,
   TurnResult,
-  UnlockedEnding,
   VoiceToneId,
   WorkspaceTab,
   WorldConfig,
@@ -148,13 +129,12 @@ import {
   applyNpcKnowledgeReveal,
   applyStatMasteryGains,
   generateNpcFullProfile,
-  getRaceDiscoverySourceLabel,
   mergeDiscoveredRaces,
-  normalizeQuestEntry,
   normalizeStatMastery,
   purchaseBagUpgrade,
 } from './utils/dynamicRpgEngine';
 import { soundEngine } from './utils/audioEngine';
+import { dispatchStoryBusEvents } from './utils/eventBus/storyEventBus';
 import {
   evaluateSystemTitleUnlock,
   fuseSkills,
@@ -165,25 +145,29 @@ import {
 } from './utils/genrePowerEncyclopedia';
 import {
   applyHaremTurnUpdates,
-  getHaremStatusLabelThai,
-  getHeroineArchetypeSpec,
   normalizeHaremConfig,
   pickUnusedHeroineArchetype,
   switchSpotlightCharacterInSession,
 } from './utils/haremEngine';
 import {
+  addFamilyMember,
+  applyAiFamilyUpdates,
+  applyRelationshipBondAction,
+  buildInitialFamilyTree,
+  linkFamilyMembers,
+  removeFamilyNodeOrEdge,
+  updateFamilyNode,
+  type RelationshipBondActionType,
+} from './utils/relationships/familyTreeEngine';
+import {
   applyTurnEconomyAndPolitics,
-  buildPlayHistoryItem,
   checkTravelAccess,
   evaluateDynamicAchievements,
   evolveSkill,
   formatThaiDateTime,
   getCurrentRealmAndSubLocation,
-  getOverallStatRank,
-  getStatRank,
   grantSkillMastery,
   investInEnterprise,
-  migrateEndingsToAchievements,
   normalizeSkill,
   normalizeSuggestedActions,
   performPoliticalAction,
@@ -192,17 +176,12 @@ import {
   tradeCommodity,
 } from './utils/simulationEngine';
 import {
-  normalizePlayHistoryList,
-  normalizeSaveSlots,
   normalizeSession,
   normalizeWorldConfig,
-  persistHistorySafely,
   pruneSnapshotsForStorage,
   restoreSessionFromSnapshot,
-  safeWriteLocalStorage,
   toFiniteNumber,
 } from './utils/saveCompatibility';
-import { normalizePortraitAnimationSettings } from './utils/portraitAnimation/manifestRegistry';
 import {
   computeAutoNodeCoordinates,
   createInitialSession,
@@ -213,9 +192,8 @@ import {
   resolveSceneBackdrop,
   syncMapWithTurnLocation,
 } from './utils/storyEngine';
-import {
-  applyCharacterModeInteraction,
-} from './utils/characterModeEngine';
+import { getVisibleStoryTabs } from './utils/storytellerVisibility';
+import { applyCharacterModeInteraction } from './utils/characterModeEngine';
 import { recordWitnessedEvent } from './utils/characterMemory/memoryEngine';
 import {
   propagatePoliticalIncident,
@@ -223,44 +201,15 @@ import {
   setConsequenceFlag,
   type PoliticalIncidentKind,
 } from './utils/consequenceEngine/consequenceEngine';
-import { enrichCastMember } from './utils/npcSimulation/npcEngine';
 import { createInitialWorldClock, formatWorldClockThai } from './utils/worldClock/worldClock';
 import { recordWorldEvent } from './utils/worldEvents/worldEventsEngine';
 import { runWorldTick } from './utils/worldTick/worldTick';
 import {
-  VOICE_TONE_OPTIONS,
   computeTtsProsody,
   getVoiceToneProfile,
-  normalizeVoiceToneId,
   parseSpeechSegments,
   resolveCharacterAnimePortrait,
 } from './utils/voiceTone';
-
-const STORAGE_KEYS = {
-  SESSION: 'nl_studio_session_v2',
-  CUSTOM_WORLDS: 'nl_studio_custom_worlds_v2',
-  SAVES: 'nl_studio_saves_v2',
-  SETTINGS: 'nl_studio_settings_v2',
-  PORTRAITS: 'nl_studio_portraits_v2',
-  VIEW_MODE: 'nl_studio_play_view_v2',
-  FAVORITES: 'nl_studio_favorites_v1',
-  PLAY_COUNTS: 'nl_studio_play_counts_v1',
-  HISTORY: 'nl_studio_play_history_v1',
-  ACHIEVEMENTS: 'nl_studio_achievements_v1',
-  LEGACY_ENDINGS: 'nl_studio_endings_v1',
-  CREDITS: 'nl_studio_credits_v1',
-};
-
-function readStorage<T>(key: string, fallback: T): T {
-  try {
-    const raw = localStorage.getItem(key);
-    if (!raw) return fallback;
-    return JSON.parse(raw) as T;
-  } catch {
-    return fallback;
-  }
-}
-
 
 function renderFormattedStoryText(text: string) {
   const paragraphs = text.split(/\n+/).filter((p) => p.trim().length > 0);
@@ -291,86 +240,64 @@ function renderFormattedStoryText(text: string) {
 }
 
 export default function App() {
-  const [settings, setSettings] = useState<AppSettings>(() => {
-    const saved = readStorage<Partial<AppSettings>>(STORAGE_KEYS.SETTINGS, {});
-    const validModel: AppSettings['geminiModel'] = resolveFreeModel(saved.geminiModel);
-    const validFreeMode: AppSettings['freeAiMode'] = resolveFreeAiMode(saved.freeAiMode);
-    const validThinkingDepth: AppSettings['aiThinkingDepth'] =
-      saved.aiThinkingDepth === 'fast' || saved.aiThinkingDepth === 'deep'
-        ? saved.aiThinkingDepth
-        : 'balanced';
-    const validThemeMode: AppSettings['themeMode'] =
-      saved.themeMode === 'emerald' || saved.themeMode === 'gold' ? saved.themeMode : 'luminum';
-    const normalizedPortraitAnimation = normalizePortraitAnimationSettings(
-      saved.portraitAnimation,
-      saved.animationsEnabled,
-    );
-    return {
-      ...DEFAULT_SETTINGS,
-      ...saved,
-      aiEnabled: true,
-      geminiModel: validModel,
-      freeAiMode: validFreeMode,
-      aiThinkingDepth: validThinkingDepth,
-      themeMode: validThemeMode,
-      animationsEnabled:
-        saved.animationsEnabled !== false && normalizedPortraitAnimation.enabled,
-      portraitAnimation: normalizedPortraitAnimation,
-    };
+  const [activeTab, setActiveTab] = useState<WorkspaceTab>('play');
+  const [storyTab, setStoryTab] = useState<StoryTab>('stage');
+  const [storytellerDraft, setStorytellerDraft] = useState<StorytellerGenesisInput>(() => ({
+    promptText: '',
+    genres: [],
+    worldScale: 'multiverse',
+    outerWorldConcept: '',
+    powerSystems: [],
+    companionMode: 'auto',
+    protagonistName: '',
+    protagonistGender: undefined,
+    adultProfile: { ...DEFAULT_ADULT_PROFILE },
+    haremEnabled: false,
+    haremTone: 'romantic',
+  }));
+
+  const [toast, setToast] = useState<{ message: string; type: 'success' | 'error' | 'info' } | null>(
+    null,
+  );
+  const toastTimerRef = useRef<number | null>(null);
+
+  const showToast = (message: string, type: 'success' | 'error' | 'info' = 'info') => {
+    setToast({ message, type });
+    if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
+    toastTimerRef.current = window.setTimeout(() => setToast(null), 4000);
+  };
+
+  const {
+    settings,
+    setSettings,
+    customWorlds,
+    setCustomWorlds,
+    saves,
+    setSaves,
+    portraitImages,
+    setPortraitImages,
+    playViewMode,
+    setPlayViewMode,
+    favoriteWorldIds,
+    setFavoriteWorldIds,
+    worldPlayCounts,
+    setWorldPlayCounts,
+    globalAchievements,
+    setGlobalAchievements,
+    playHistory,
+    setPlayHistory,
+    credits,
+    setCredits,
+    session,
+    setSession,
+  } = useStudioPersistence({
+    activeTab,
+    storytellerAdultEnabled: storytellerDraft.adultProfile.enabled,
+    onQuotaToast: (msg) => showToast(msg, 'info'),
   });
-  const [customWorlds, setCustomWorlds] = useState<WorldConfig[]>(() => {
-    const raw = readStorage<WorldConfig[]>(STORAGE_KEYS.CUSTOM_WORLDS, []);
-    return Array.isArray(raw) ? raw.map((w) => normalizeWorldConfig(w)) : [];
-  });
-  const [saves, setSaves] = useState<SaveSlot[]>(() =>
-    normalizeSaveSlots(readStorage<SaveSlot[]>(STORAGE_KEYS.SAVES, [])),
-  );
-  const [portraitImages, setPortraitImages] = useState<Record<string, string>>(() => {
-    const saved = readStorage<Record<string, string>>(STORAGE_KEYS.PORTRAITS, {});
-    const cleaned: Record<string, string> = {};
-    for (const [key, val] of Object.entries(saved)) {
-      if (typeof val === 'string' && val && !val.startsWith('data:image/svg+xml')) {
-        cleaned[key] = val;
-      }
-    }
-    return cleaned;
-  });
-  const [playViewMode, setPlayViewMode] = useState<PlayViewMode>(() => {
-    const saved = readStorage<string>(STORAGE_KEYS.VIEW_MODE, 'stage');
-    return saved === 'novel' || saved === 'manga' || saved === 'feed' ? saved : 'stage';
-  });
-  const [favoriteWorldIds, setFavoriteWorldIds] = useState<string[]>(() =>
-    readStorage<string[]>(STORAGE_KEYS.FAVORITES, []),
-  );
-  const [worldPlayCounts, setWorldPlayCounts] = useState<Record<string, number>>(() =>
-    readStorage<Record<string, number>>(STORAGE_KEYS.PLAY_COUNTS, {}),
-  );
-  const [globalAchievements, setGlobalAchievements] = useState<AchievementEntry[]>(() => {
-    const saved = readStorage<AchievementEntry[]>(STORAGE_KEYS.ACHIEVEMENTS, []);
-    if (saved.length > 0) return saved;
-    const legacy = readStorage<UnlockedEnding[]>(STORAGE_KEYS.LEGACY_ENDINGS, []);
-    return legacy.length > 0 ? migrateEndingsToAchievements(legacy) : [];
-  });
-  const [playHistory, setPlayHistory] = useState<PlayHistoryItem[]>(() =>
-    normalizePlayHistoryList(readStorage<PlayHistoryItem[]>(STORAGE_KEYS.HISTORY, [])),
-  );
-  const [credits, setCredits] = useState<StudioCredits>(() =>
-    readStorage<StudioCredits>(STORAGE_KEYS.CREDITS, {
-      mana: 60,
-      arcane: 2,
-      totalTurnsPlayed: 0,
-    }),
-  );
-  const [session, setSession] = useState<SessionState>(() =>
-    normalizeSession(
-      readStorage<SessionState>(STORAGE_KEYS.SESSION, createInitialSession(PRESET_WORLDS[0])),
-    ),
-  );
 
   const [aiServerConfigured, setAiServerConfigured] = useState<boolean | null>(null);
   const [aiRuntime, setAiRuntime] = useState<AiRuntimeSnapshot>(() => aiRequestManager.getSnapshot());
-  const [activeTab, setActiveTab] = useState<WorkspaceTab>('play');
-  const [storyTab, setStoryTab] = useState<StoryTab>('stage');
   const [selectedCharModeId, setSelectedCharModeId] = useState<string | null>(null);
   const [isSendingCharChat, setIsSendingCharChat] = useState(false);
   const [confirmModal, setConfirmModal] = useState<{
@@ -380,8 +307,6 @@ export default function App() {
     tone?: 'danger' | 'warning';
     onConfirm: () => void;
   } | null>(null);
-  const [questCategoryFilter, setQuestCategoryFilter] = useState<'all' | QuestCategory>('all');
-  const [affinityFilterCharId, setAffinityFilterCharId] = useState<string>('all');
   const [pendingAchievementModal, setPendingAchievementModal] = useState<AchievementEntry | null>(
     null,
   );
@@ -420,20 +345,6 @@ export default function App() {
 
   const [speakingMsgId, setSpeakingMsgId] = useState<string | null>(null);
   const [showCreatorModal, setShowCreatorModal] = useState(false);
-  const [showAdultDrawer, setShowAdultDrawer] = useState(false);
-  const [storytellerDraft, setStorytellerDraft] = useState<StorytellerGenesisInput>(() => ({
-    promptText: '',
-    genres: [],
-    worldScale: 'multiverse',
-    outerWorldConcept: '',
-    powerSystems: [],
-    companionMode: 'auto',
-    protagonistName: '',
-    protagonistGender: undefined,
-    adultProfile: { ...DEFAULT_ADULT_PROFILE },
-    haremEnabled: false,
-    haremTone: 'romantic',
-  }));
   const [customizeDraft, setCustomizeDraft] = useState<
     (WorldConfig & { itemsText: string; hasCompanion: boolean }) | null
   >(null);
@@ -441,7 +352,6 @@ export default function App() {
 
   const [newLoreTitle, setNewLoreTitle] = useState('');
   const [newLoreDetail, setNewLoreDetail] = useState('');
-  const [newSaveLabel, setNewSaveLabel] = useState('');
 
   const [streamingText, setStreamingText] = useState('');
   const [streamStatusLabel, setStreamStatusLabel] = useState('');
@@ -456,23 +366,9 @@ export default function App() {
     canRetry?: boolean;
   } | null>(null);
   const retryActionRef = useRef<(() => void) | null>(null);
-  const [toast, setToast] = useState<{ message: string; type: 'success' | 'error' | 'info' } | null>(
-    null,
-  );
-  const toastTimerRef = useRef<number | null>(null);
   const speechTokenRef = useRef(0);
   const paintVariantRef = useRef<Record<string, number>>({});
   const storyEndRef = useRef<HTMLDivElement>(null);
-  const importFileRef = useRef<HTMLInputElement>(null);
-  const importBackupRef = useRef<HTMLInputElement>(null);
-  const rescueSaveRef = useRef<HTMLInputElement>(null);
-  const idbHydratedRef = useRef(false);
-
-  const showToast = (message: string, type: 'success' | 'error' | 'info' = 'info') => {
-    setToast({ message, type });
-    if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
-    toastTimerRef.current = window.setTimeout(() => setToast(null), 4000);
-  };
 
   const clearAiError = () => {
     retryActionRef.current = null;
@@ -527,43 +423,7 @@ export default function App() {
       .then((res) => setAiServerConfigured(res.aiConfigured))
       .catch(() => setAiServerConfigured(false));
 
-    let cancelled = false;
-    (async () => {
-      try {
-        const [idbSession, idbSaves, idbHistory, idbWorlds] = await Promise.all([
-          idbGetItem<SessionState>(STORAGE_KEYS.SESSION),
-          idbGetItem<SaveSlot[]>(STORAGE_KEYS.SAVES),
-          idbGetItem<PlayHistoryItem[]>(STORAGE_KEYS.HISTORY),
-          idbGetItem<WorldConfig[]>(STORAGE_KEYS.CUSTOM_WORLDS),
-        ]);
-        if (cancelled) return;
-        if (idbSession && idbSession.world && Array.isArray(idbSession.messages)) {
-          setSession((prev) =>
-            (idbSession.turn || 0) >= (prev.turn || 0) && prev.turn <= 1
-              ? normalizeSession(idbSession)
-              : prev,
-          );
-        }
-        if (Array.isArray(idbSaves) && idbSaves.length > 0) {
-          setSaves((prev) => (prev.length === 0 ? normalizeSaveSlots(idbSaves) : prev));
-        }
-        if (Array.isArray(idbHistory) && idbHistory.length > 0) {
-          setPlayHistory((prev) =>
-            prev.length === 0 ? normalizePlayHistoryList(idbHistory) : prev,
-          );
-        }
-        if (Array.isArray(idbWorlds) && idbWorlds.length > 0) {
-          setCustomWorlds((prev) =>
-            prev.length === 0 ? idbWorlds.map((w) => normalizeWorldConfig(w)) : prev,
-          );
-        }
-      } finally {
-        idbHydratedRef.current = true;
-      }
-    })();
-
     return () => {
-      cancelled = true;
       unsubscribe();
       activeAbortRef.current?.abort(new DOMException('Unmounted', 'AbortError'));
     };
@@ -583,23 +443,6 @@ export default function App() {
   }, [isGenerating, isGeneratingOpening, isGeneratingRecap, isPaintingScene]);
 
   useEffect(() => {
-    try {
-      localStorage.setItem(STORAGE_KEYS.SETTINGS, JSON.stringify(settings));
-    } catch {}
-    document.documentElement.dataset.animations = settings.animationsEnabled ? 'on' : 'off';
-  }, [settings]);
-
-  useEffect(() => {
-    const effectiveTheme =
-      activeTab === 'play' && Boolean(session.matureMode)
-        ? 'crimson'
-        : settings.themeMode === 'emerald' || settings.themeMode === 'gold'
-          ? settings.themeMode
-          : 'luminum';
-    document.documentElement.dataset.theme = effectiveTheme;
-  }, [settings.themeMode, activeTab, session.matureMode]);
-
-  useEffect(() => {
     soundEngine.setAmbient(Boolean(settings.ambientEnabled) && activeTab === 'play', session.tension);
     return () => {
       if (!settings.ambientEnabled) {
@@ -608,72 +451,13 @@ export default function App() {
     };
   }, [settings.ambientEnabled, activeTab, session.tension]);
 
-  useEffect(() => {
-    safeWriteLocalStorage(STORAGE_KEYS.VIEW_MODE, playViewMode);
-  }, [playViewMode]);
+  const visibleStoryTabs = useMemo(() => getVisibleStoryTabs(session), [session]);
 
   useEffect(() => {
-    safeWriteLocalStorage(STORAGE_KEYS.CUSTOM_WORLDS, customWorlds);
-    if (idbHydratedRef.current) void idbSetItem(STORAGE_KEYS.CUSTOM_WORLDS, customWorlds);
-  }, [customWorlds]);
-
-  useEffect(() => {
-    const res = safeWriteLocalStorage(STORAGE_KEYS.SAVES, saves);
-    if (idbHydratedRef.current) void idbSetItem(STORAGE_KEYS.SAVES, saves);
-    if (!res.ok && res.quotaExceeded) {
-      showToast('เซฟถูกเก็บลง IndexedDB แล้ว แนะนำส่งออก Full Backup JSON สำรองไว้ด้วย', 'info');
+    if (!visibleStoryTabs.includes(storyTab)) {
+      setStoryTab('stage');
     }
-  }, [saves]);
-
-  useEffect(() => {
-    safeWriteLocalStorage(STORAGE_KEYS.PORTRAITS, portraitImages);
-  }, [portraitImages]);
-
-  useEffect(() => {
-    const primary = safeWriteLocalStorage(STORAGE_KEYS.SESSION, session);
-    if (idbHydratedRef.current) void idbSetItem(STORAGE_KEYS.SESSION, session);
-    if (!primary.ok && primary.quotaExceeded) {
-      const compactSession: SessionState = {
-        ...session,
-        turnSnapshots: pruneSnapshotsForStorage(session.turnSnapshots, 8, 1),
-      };
-      safeWriteLocalStorage(STORAGE_KEYS.SESSION, compactSession);
-    }
-  }, [session]);
-
-  useEffect(() => {
-    safeWriteLocalStorage(STORAGE_KEYS.FAVORITES, favoriteWorldIds);
-  }, [favoriteWorldIds]);
-
-  useEffect(() => {
-    safeWriteLocalStorage(STORAGE_KEYS.PLAY_COUNTS, worldPlayCounts);
-  }, [worldPlayCounts]);
-
-  useEffect(() => {
-    safeWriteLocalStorage(STORAGE_KEYS.ACHIEVEMENTS, globalAchievements);
-  }, [globalAchievements]);
-
-  useEffect(() => {
-    persistHistorySafely(STORAGE_KEYS.HISTORY, playHistory);
-    if (idbHydratedRef.current) void idbSetItem(STORAGE_KEYS.HISTORY, playHistory);
-  }, [playHistory]);
-
-  useEffect(() => {
-    const item = buildPlayHistoryItem(session);
-    setPlayHistory((prev) => {
-      const idx = prev.findIndex((p) => p.sessionId === item.sessionId);
-      if (idx >= 0) {
-        const next = [...prev];
-        next[idx] = item;
-        return next;
-      }
-      return [item, ...prev].slice(0, 30);
-    });
-  }, [session]);
-
-  useEffect(() => {
-    safeWriteLocalStorage(STORAGE_KEYS.CREDITS, credits);
-  }, [credits]);
+  }, [visibleStoryTabs, storyTab]);
 
   useEffect(() => {
     if (activeTab === 'play' && storyTab === 'stage' && playViewMode === 'feed') {
@@ -844,7 +628,6 @@ export default function App() {
     const baseSession = createInitialSession(effectiveWorld);
     setActiveTab('play');
     setStoryTab('stage');
-    setAffinityFilterCharId('all');
 
     if (effectiveWorld.isStorytellerBlank) {
       setStorytellerDraft({
@@ -857,13 +640,17 @@ export default function App() {
         protagonistName: '',
         protagonistGender: undefined,
         adultProfile: { ...DEFAULT_ADULT_PROFILE },
+        haremEnabled: false,
+        haremTone: 'romantic',
       });
       setSession({
         ...baseSession,
+        matureMode: false,
+        adultProfile: { ...DEFAULT_ADULT_PROFILE, enabled: false },
         storytellerPendingSetup: true,
       });
       clearAiError();
-      showToast('เข้าสู่ Storyteller Fantasy แล้ว — เลือกชิปและพิมพ์เล่าเรื่องในแชทได้เลย', 'info');
+      showToast('เข้าสู่ Storyteller Fantasy แล้ว — เลือกหมวดที่ต้องการและพิมพ์เล่าในแชทได้เลย', 'info');
       return;
     }
 
@@ -1206,14 +993,27 @@ export default function App() {
     const questEval = applyDynamicQuestUpdates(nextRpg.quests, delta.questUpdates, nextTurn);
     nextRpg.quests = questEval.quests;
 
-    // Slot-limited Inventory enforcement
+    // Slot-limited Inventory enforcement (coerce any object items like {name, description, rarity} to string)
+    const coerceTextEntry = (val: unknown): string => {
+      if (typeof val === 'string') return val.trim();
+      if (typeof val === 'number' || typeof val === 'boolean') return String(val).trim();
+      if (val && typeof val === 'object') {
+        const obj = val as Record<string, unknown>;
+        const candidate =
+          obj.name ?? obj.title ?? obj.label ?? obj.summary ?? obj.text ?? obj.description;
+        if (typeof candidate === 'string' && candidate.trim()) return candidate.trim();
+      }
+      return '';
+    };
     const maxSlots = nextRpg.maxInventorySlots || DEFAULT_INVENTORY_SLOTS;
-    let nextItems = [...base.items];
+    let nextItems = base.items.map(coerceTextEntry).filter(Boolean);
     if (Array.isArray(result.removedItems) && result.removedItems.length > 0) {
-      nextItems = nextItems.filter((item) => !result.removedItems?.includes(item));
+      const removedSet = new Set(result.removedItems.map(coerceTextEntry).filter(Boolean));
+      nextItems = nextItems.filter((item) => !removedSet.has(item));
     }
     if (Array.isArray(result.newItems) && result.newItems.length > 0) {
-      for (const item of result.newItems) {
+      for (const rawItem of result.newItems) {
+        const item = coerceTextEntry(rawItem);
         if (item && !nextItems.includes(item) && nextItems.length < maxSlots) {
           nextItems.push(item);
         }
@@ -1390,15 +1190,65 @@ export default function App() {
       turnResult: result,
       nextTurn,
     });
-    const haremSyncedCast = haremUpdate.cast;
+    let haremSyncedCast = haremUpdate.cast;
     const nextHaremState = haremUpdate.harem;
     if (haremUpdate.affinityEntries.length > 0) {
       newAffinityEntries.push(...haremUpdate.affinityEntries);
     }
 
-    const basePlusTurnMemories = result.newMemory
-      ? [...base.memories, result.newMemory]
-      : [...base.memories];
+    if (Array.isArray(result.npcRelationUpdates) && result.npcRelationUpdates.length > 0) {
+      const clampVal = (v: number) => Math.max(0, Math.min(100, Math.round(v)));
+      haremSyncedCast = haremSyncedCast.map((actor) => {
+        const actorLower = actor.name.toLowerCase();
+        const updatesForActor = result.npcRelationUpdates!.filter((u) => {
+          const name = u.actorName?.trim().toLowerCase();
+          return name && (name === actorLower || actorLower.includes(name));
+        });
+        if (updatesForActor.length === 0) return actor;
+        const nextRelations = { ...(actor.npcRelationships || {}) };
+        for (const u of updatesForActor) {
+          const targetNameClean = u.targetName?.trim();
+          if (!targetNameClean) continue;
+          const targetMember = haremSyncedCast.find(
+            (t) =>
+              t.id !== actor.id &&
+              (t.name.toLowerCase() === targetNameClean.toLowerCase() ||
+                t.name.toLowerCase().includes(targetNameClean.toLowerCase())),
+          );
+          const targetKey = targetMember?.id || `npc-${targetNameClean.toLowerCase()}`;
+          const prevRel = nextRelations[targetKey];
+          const delta = u.affinityDelta || 0;
+          const nextAffinity = clampVal((prevRel?.affinity ?? 50) + delta);
+          const nextAttitude = u.attitude || prevRel?.attitude || 'neutral';
+          nextRelations[targetKey] = {
+            targetCharId: targetKey,
+            targetName: targetMember?.name || targetNameClean,
+            attitude: nextAttitude,
+            affinity: nextAffinity,
+            trust: clampVal((prevRel?.trust ?? 50) + (delta > 0 ? Math.round(delta * 0.7) : Math.round(delta * 0.5))),
+            rivalry: clampVal(
+              (prevRel?.rivalry ?? (nextAttitude === 'rival' ? 55 : 15)) +
+                (nextAttitude === 'rival' || nextAttitude === 'hostile' ? 10 : 0),
+            ),
+            friendship: clampVal(
+              (prevRel?.friendship ?? 50) +
+                (nextAttitude === 'friend' || nextAttitude === 'ally' ? Math.max(5, delta) : Math.round(delta * 0.5)),
+            ),
+            lastInteractionTime: `เทิร์น ${nextTurn}`,
+            summary: u.summary || prevRel?.summary || `ความสัมพันธ์กับ ${targetNameClean} เปลี่ยนแปลง`,
+          };
+        }
+        return {
+          ...actor,
+          npcRelationships: nextRelations,
+        };
+      });
+    }
+
+    const newMemoryText = coerceTextEntry(result.newMemory);
+    const basePlusTurnMemories = newMemoryText
+      ? [...base.memories.map(coerceTextEntry).filter(Boolean), newMemoryText]
+      : base.memories.map(coerceTextEntry).filter(Boolean);
     const nextMemories =
       haremUpdate.memoriesAdded.length > 0
         ? [...basePlusTurnMemories, ...haremUpdate.memoriesAdded]
@@ -1715,13 +1565,119 @@ export default function App() {
       });
     }
 
-    return {
+    const baseFamilyTree =
+      tickedSession.familyTree ||
+      buildInitialFamilyTree(tickedSession.world, witnessRes.nextCast, nextTurn);
+    const nextFamilyTree = applyAiFamilyUpdates(
+      baseFamilyTree,
+      result.familyUpdates,
+      witnessRes.nextCast,
+      nextTurn,
+    );
+
+    const preBusSession: SessionState = {
       ...tickedSession,
       cast: witnessRes.nextCast,
+      familyTree: nextFamilyTree,
       consequenceFlags: nextFlags,
       storyBranches: nextBranches,
       worldEventLedger: nextLedger,
     };
+
+    const turnDomainEvents: StoryDomainEvent[] = [];
+    if (affinityDelta !== 0) {
+      const primaryTarget = witnessRes.nextCast.find((c) => c.isPrimary) || witnessRes.nextCast[0];
+      turnDomainEvents.push({
+        id: `evt-turn-rel-${nextTurn}-${Date.now()}`,
+        type: 'relationship_changed',
+        sourceSystem: 'relationships',
+        turn: nextTurn,
+        summary: primaryTarget
+          ? `ความสัมพันธ์ ${primaryTarget.name} เปลี่ยน ${affinityDelta > 0 ? `+${affinityDelta}` : affinityDelta}%`
+          : `ความสัมพันธ์เปลี่ยน ${affinityDelta}%`,
+        payload: {
+          castId: primaryTarget?.id,
+          characterName: primaryTarget?.name,
+          delta: affinityDelta,
+          newAffinity: primaryTarget?.affinity,
+          factionId: primaryTarget?.affiliationFactionId,
+        },
+      });
+    }
+    if (Array.isArray(result.familyUpdates) && result.familyUpdates.length > 0) {
+      turnDomainEvents.push({
+        id: `evt-turn-fam-${nextTurn}-${Date.now()}`,
+        type: 'family_bond_added',
+        sourceSystem: 'family',
+        turn: nextTurn,
+        summary: `ผังครอบครัวอัปเดตสายสัมพันธ์ใหม่ (${result.familyUpdates.map((u) => u.name).join(', ')})`,
+        payload: {
+          characterName: result.familyUpdates[0]?.name,
+          relationType: result.familyUpdates[0]?.relationType || 'blood_oath',
+        },
+      });
+    }
+    if (
+      result.politicsDeltas &&
+      (result.politicsDeltas.standingDeltas ||
+        result.politicsDeltas.powerDeltas ||
+        result.politicsDeltas.newEdict ||
+        result.politicsDeltas.eventNote)
+    ) {
+      const standingEntries = Object.entries(result.politicsDeltas.standingDeltas || {});
+      const firstFactionEntry = standingEntries[0];
+      turnDomainEvents.push({
+        id: `evt-turn-pol-${nextTurn}-${Date.now()}`,
+        type: 'politics_acted',
+        sourceSystem: 'politics',
+        turn: nextTurn,
+        summary:
+          result.politicsDeltas.eventNote ||
+          `การเมืองแปรเปลี่ยน: ${
+            standingEntries.length > 0
+              ? standingEntries.map(([fid]) => fid).join(', ')
+              : result.politicsDeltas.newEdict?.title || 'กระแสอำนาจขยับ'
+          }`,
+        payload: {
+          factionId: firstFactionEntry?.[0] || result.politicsDeltas.newEdict?.issuerFactionId,
+          delta: firstFactionEntry?.[1] || 0,
+        },
+      });
+    }
+    if (
+      result.economyDeltas &&
+      (result.economyDeltas.walletDelta ||
+        result.economyDeltas.taxDelta ||
+        result.economyDeltas.priceShocks)
+    ) {
+      turnDomainEvents.push({
+        id: `evt-turn-eco-${nextTurn}-${Date.now()}`,
+        type: 'economy_traded',
+        sourceSystem: 'economy',
+        turn: nextTurn,
+        summary: result.economyDeltas.ledgerNote || `กระแสเศรษฐกิจขยับใน ${activeLocShort}`,
+        payload: {
+          amount: Math.abs(result.economyDeltas.walletDelta || 0),
+        },
+      });
+    }
+    if (result.mapNode?.name) {
+      turnDomainEvents.push({
+        id: `evt-turn-map-${nextTurn}-${Date.now()}`,
+        type: 'map_traveled',
+        sourceSystem: 'map',
+        turn: nextTurn,
+        summary: `เปิดพื้นที่/เคลื่อนพลสู่ ${result.mapNode.name}`,
+        payload: {
+          nodeId: nextMap.currentNodeId,
+          locationName: result.mapNode.name,
+        },
+      });
+    }
+
+    return turnDomainEvents.length > 0
+      ? dispatchStoryBusEvents(preBusSession, turnDomainEvents).session
+      : preBusSession;
   };
 
   const executeTurn = async (
@@ -1759,23 +1715,57 @@ export default function App() {
       const turnExec = await aiRequestManager.execute({
         mode: freeMode,
         signal: controller.signal,
-        remoteCall: () =>
-          requestAiTurnStream(baseSession, cleanText, mode, settings, rerollPrevious, {
-            signal: controller.signal,
-            onStatus: ({ stage, label }) => {
-              const targetName = label || activeProviderLabel;
-              if (stage === 'fallback') {
-                setStreamStatusLabel(`สลับไปใช้โมเดลสำรองฟรี (${targetName})...`);
-              } else if (stage === 'streaming') {
-                setStreamStatusLabel(`กำลังเขียนเนื้อเรื่อง (${targetName})...`);
-              } else {
-                setStreamStatusLabel(`กำลังเชื่อมต่อ ${targetName} Free Tier...`);
-              }
-            },
-            onChunk: (accumulated) => {
-              setStreamingText(accumulated);
-            },
-          }),
+        remoteCall: async () => {
+          try {
+            return await requestAiTurnStream(
+              baseSession,
+              cleanText,
+              mode,
+              settings,
+              rerollPrevious,
+              {
+                signal: controller.signal,
+                onStatus: ({ stage, label }) => {
+                  const targetName = label || activeProviderLabel;
+                  if (stage === 'fallback') {
+                    setStreamStatusLabel(`สลับไปใช้โมเดลสำรองฟรี (${targetName})...`);
+                  } else if (stage === 'streaming') {
+                    setStreamStatusLabel(`กำลังเขียนเนื้อเรื่อง (${targetName})...`);
+                  } else {
+                    setStreamStatusLabel(`กำลังเชื่อมต่อ ${targetName} Free Tier...`);
+                  }
+                },
+                onChunk: (accumulated) => {
+                  setStreamingText(accumulated);
+                },
+              },
+            );
+          } catch (streamErr) {
+            if (isAbortError(streamErr) || controller.signal.aborted) {
+              throw streamErr;
+            }
+            const errCode = (streamErr as ApiError)?.code || '';
+            const errMsg = streamErr instanceof Error ? streamErr.message : String(streamErr || '');
+            const isRecoverableStreamStall =
+              errCode === 'AI_TIMEOUT' ||
+              errCode === 'CLIENT_TIMEOUT' ||
+              errCode === 'AI_INVALID_OUTPUT' ||
+              /TIMEOUT|EMPTY_OR_INVALID_STREAM_OUTPUT|network|fetch/i.test(errMsg);
+            if (!isRecoverableStreamStall) {
+              throw streamErr;
+            }
+            setStreamingText('');
+            setStreamStatusLabel('สตรีมใช้เวลานานเกินกำหนด กำลังสลับไปโหมดตอบรับด่วน...');
+            return await requestAiTurn(
+              baseSession,
+              cleanText,
+              mode,
+              { ...settings, aiThinkingDepth: 'fast' },
+              rerollPrevious,
+              controller.signal,
+            );
+          }
+        },
       });
       const result = turnExec.data;
 
@@ -1950,9 +1940,15 @@ export default function App() {
       pushFloatingPopups(popups);
 
       const maxSlotsAfter = updated.rpg.maxInventorySlots || DEFAULT_INVENTORY_SLOTS;
-      const overflowedItems = (result.newItems || []).filter(
-        (item) => item && !updated.items.includes(item),
-      );
+      const overflowedItems = (result.newItems || [])
+        .map((item) =>
+          typeof item === 'string'
+            ? item.trim()
+            : item && typeof item === 'object'
+              ? String((item as Record<string, unknown>).name || '').trim()
+              : '',
+        )
+        .filter((item) => item && !updated.items.includes(item));
       if (overflowedItems.length > 0 && updated.items.length >= maxSlotsAfter) {
         showToast(
           `กระเป๋าเต็ม (${updated.items.length}/${maxSlotsAfter} ช่อง) ไม่สามารถเก็บ "${overflowedItems[0]}" — ทิ้งของหรือซื้อกระเป๋าใหม่ได้ที่หมวดเศรษฐกิจ`,
@@ -2452,10 +2448,9 @@ export default function App() {
     executeReset();
   };
 
-  const handleSaveSlot = (e: React.FormEvent) => {
-    e.preventDefault();
+  const handleSaveSlot = (customLabel: string) => {
     const label =
-      newSaveLabel.trim() ||
+      customLabel.trim() ||
       `${session.world.title} · ARC ${session.arcNumber} EP.${session.episodeNumber}`;
     const slot: SaveSlot = {
       id: `save-${Date.now()}`,
@@ -2464,7 +2459,6 @@ export default function App() {
       session,
     };
     setSaves((prev) => [slot, ...prev]);
-    setNewSaveLabel('');
     showToast(`บันทึก "${label}" เรียบร้อยแล้ว`, 'success');
   };
 
@@ -2696,7 +2690,17 @@ export default function App() {
       ...res.session,
       lastPlayedAt: new Date().toISOString(),
     };
-    setSession(applyMilestoneAchievements(stamped));
+    const busSynced = dispatchStoryBusEvents(stamped, [
+      {
+        id: `evt-trade-${Date.now()}`,
+        type: 'economy_traded',
+        sourceSystem: 'economy',
+        turn: stamped.turn,
+        summary: res.message,
+        payload: { amount: res.profitOrSpent, action },
+      },
+    ]).session;
+    setSession(applyMilestoneAchievements(busSynced));
     pushFloatingPopups([
       {
         label: action === 'buy' ? `-${res.profitOrSpent} G` : `+${res.profitOrSpent} G`,
@@ -2717,7 +2721,17 @@ export default function App() {
       ...res.session,
       lastPlayedAt: new Date().toISOString(),
     };
-    setSession(applyMilestoneAchievements(stamped));
+    const busSynced = dispatchStoryBusEvents(stamped, [
+      {
+        id: `evt-invest-${Date.now()}`,
+        type: 'economy_invested',
+        sourceSystem: 'economy',
+        turn: stamped.turn,
+        summary: res.message,
+        payload: { enterpriseName, amount },
+      },
+    ]).session;
+    setSession(applyMilestoneAchievements(busSynced));
     showToast(res.message, 'success');
   };
 
@@ -2736,7 +2750,17 @@ export default function App() {
       ...res.session,
       lastPlayedAt: new Date().toISOString(),
     };
-    setSession(applyMilestoneAchievements(stamped));
+    const busSynced = dispatchStoryBusEvents(stamped, [
+      {
+        id: `evt-pol-${Date.now()}`,
+        type: 'politics_acted',
+        sourceSystem: 'politics',
+        turn: stamped.turn,
+        summary: res.message,
+        payload: { factionId, actionType, delta: actionType === 'intel_leak' ? -4 : 5 },
+      },
+    ]).session;
+    setSession(applyMilestoneAchievements(busSynced));
     pushFloatingPopups([{ label: '+1 CHA (การทูต)', tone: 'positive' }]);
     showToast(res.message, 'success');
   };
@@ -2751,12 +2775,23 @@ export default function App() {
       clock: session.worldClock || createInitialWorldClock(session.world),
     });
     soundEngine.playMilestone(settings.sfxEnabled);
-    setSession(
-      applyMilestoneAchievements({
+    const busSynced = dispatchStoryBusEvents(
+      {
         ...res.nextSession,
         lastPlayedAt: new Date().toISOString(),
-      }),
-    );
+      },
+      [
+        {
+          id: `evt-inc-${Date.now()}`,
+          type: 'politics_incident',
+          sourceSystem: 'politics',
+          turn: res.nextSession.turn,
+          summary: res.ledgerEntry.title,
+          payload: { kind, factionId: targetFactionId },
+        },
+      ],
+    ).session;
+    setSession(applyMilestoneAchievements(busSynced));
     showToast(res.ledgerEntry.title, kind === 'treaty' ? 'success' : 'info');
   };
 
@@ -3096,11 +3131,21 @@ export default function App() {
       60,
       { reason: 'travel' },
     );
-    setSession(traveledWithTick);
+    const traveledSynced = dispatchStoryBusEvents(traveledWithTick, [
+      {
+        id: `evt-travel-${Date.now()}`,
+        type: 'map_traveled',
+        sourceSystem: 'map',
+        turn: traveledWithTick.turn,
+        summary: `เดินทางไปยัง ${locText}`,
+        payload: { nodeId: node.id, locationName: locText },
+      },
+    ]).session;
+    setSession(traveledSynced);
     setStoryTab('stage');
     soundEngine.playItemUse(settings.sfxEnabled);
     executeTurn(
-      traveledWithTick,
+      traveledSynced,
       `*เดินทางไปยัง "${locText}"${node.description ? ` (${node.description})` : ''}*`,
       'ic',
     );
@@ -3133,11 +3178,21 @@ export default function App() {
       15,
       { reason: 'travel' },
     );
-    setSession(traveledSubWithTick);
+    const traveledSubSynced = dispatchStoryBusEvents(traveledSubWithTick, [
+      {
+        id: `evt-subtravel-${Date.now()}`,
+        type: 'map_traveled',
+        sourceSystem: 'map',
+        turn: traveledSubWithTick.turn,
+        summary: `เดินเท้าเข้าสู่ ${locText}`,
+        payload: { nodeId: node.id, locationName: locText },
+      },
+    ]).session;
+    setSession(traveledSubSynced);
     setStoryTab('stage');
     soundEngine.playItemUse(settings.sfxEnabled);
     executeTurn(
-      traveledSubWithTick,
+      traveledSubSynced,
       `*เดินเท้าเข้าสู่ "${sub.name}" ภายใน ${node.name} (${sub.description})*`,
       'ic',
     );
@@ -3690,6 +3745,202 @@ export default function App() {
     showToast('ใช้ 20 Mana ฟื้นฟูพลังฉุกเฉิน +25 HP และ +30 MP แล้ว', 'success');
   };
 
+  const handleBondAction = (castId: string, action: RelationshipBondActionType) => {
+    const res = applyRelationshipBondAction(session, castId, action);
+    if (res.events.length === 0) {
+      showToast(res.outcomeMessage, 'error');
+      return;
+    }
+    const busSynced = dispatchStoryBusEvents(res.session, res.events).session;
+    setSession(applyMilestoneAchievements(busSynced));
+    soundEngine.playAffinityChange(settings.sfxEnabled, 5);
+    pushFloatingPopups([{ label: res.outcomeMessage, tone: 'positive' }]);
+    showToast(res.outcomeMessage, 'success');
+  };
+
+  const handleAddFamilyMember = (input: {
+    name: string;
+    gender: GenderOption;
+    roleTitle: string;
+    relationType: FamilyRelationType;
+    anchorNodeId: string;
+    linkedCastId?: string;
+    notes?: string;
+  }) => {
+    const baseTree =
+      session.familyTree || buildInitialFamilyTree(session.world, session.cast, session.turn);
+    const linkedMember = input.linkedCastId
+      ? session.cast.find((c) => c.id === input.linkedCastId)
+      : undefined;
+    const updatedTree = addFamilyMember(
+      baseTree,
+      {
+        ...input,
+        portraitUrl: linkedMember?.portraitUrl,
+        traits: (linkedMember?.personalityTraits || []).slice(0, 3),
+        bondStrength: linkedMember?.affinity ?? 65,
+      },
+      session.turn,
+    );
+    const nextCast = linkedMember
+      ? session.cast.map((c) =>
+          c.id === linkedMember.id ? { ...c, familyRelationToPlayer: input.relationType } : c,
+        )
+      : session.cast;
+    const nextSession: SessionState = {
+      ...session,
+      cast: nextCast,
+      familyTree: updatedTree,
+      lastPlayedAt: new Date().toISOString(),
+    };
+    const busSynced = dispatchStoryBusEvents(nextSession, [
+      {
+        id: `evt-fam-add-${Date.now()}`,
+        type: 'family_bond_added',
+        sourceSystem: 'family',
+        turn: session.turn,
+        summary: `เพิ่มสมาชิกผังครอบครัว: ${input.name} (${input.relationType})`,
+        payload: {
+          castId: linkedMember?.id,
+          characterName: input.name,
+          relationType: input.relationType,
+          factionId: linkedMember?.affiliationFactionId,
+        },
+      },
+    ]).session;
+    setSession(applyMilestoneAchievements(busSynced));
+    soundEngine.playMilestone(settings.sfxEnabled);
+    showToast(`เพิ่ม "${input.name}" เข้าสู่ผังครอบครัวแล้ว`, 'success');
+  };
+
+  const handleLinkFamilyMembers = (
+    fromId: string,
+    toId: string,
+    relationType: FamilyRelationType,
+    label?: string,
+  ) => {
+    const baseTree =
+      session.familyTree || buildInitialFamilyTree(session.world, session.cast, session.turn);
+    const nextTree = linkFamilyMembers(baseTree, fromId, toId, relationType, label, session.turn);
+    const busSynced = dispatchStoryBusEvents(
+      { ...session, familyTree: nextTree },
+      [
+        {
+          id: `evt-fam-link-${Date.now()}`,
+          type: 'family_bond_added',
+          sourceSystem: 'family',
+          turn: session.turn,
+          summary: `เชื่อมโยงสายสัมพันธ์ในผังครอบครัว (${label || relationType})`,
+          payload: { relationType },
+        },
+      ],
+    ).session;
+    setSession(applyMilestoneAchievements(busSynced));
+    soundEngine.playItemUse(settings.sfxEnabled);
+    showToast('เชื่อมโยงสายสัมพันธ์ในผังครอบครัวแล้ว', 'success');
+  };
+
+  const handleUpdateFamilyNode = (
+    nodeId: string,
+    patch: Partial<Omit<FamilyNode, 'id'>>,
+  ) => {
+    setSession((prev) => {
+      const baseTree =
+        prev.familyTree || buildInitialFamilyTree(prev.world, prev.cast, prev.turn);
+      return {
+        ...prev,
+        familyTree: updateFamilyNode(baseTree, nodeId, patch),
+      };
+    });
+    showToast('อัปเดตข้อมูลสมาชิกครอบครัวแล้ว', 'success');
+  };
+
+  const handleRemoveFamilyNode = (nodeId: string) => {
+    setSession((prev) => {
+      const baseTree =
+        prev.familyTree || buildInitialFamilyTree(prev.world, prev.cast, prev.turn);
+      return {
+        ...prev,
+        familyTree: removeFamilyNodeOrEdge(baseTree, { nodeId }),
+      };
+    });
+    showToast('ลบสมาชิกออกจากผังครอบครัวแล้ว', 'info');
+  };
+
+  const handleRemoveFamilyEdge = (edgeId: string) => {
+    setSession((prev) => {
+      const baseTree =
+        prev.familyTree || buildInitialFamilyTree(prev.world, prev.cast, prev.turn);
+      return {
+        ...prev,
+        familyTree: removeFamilyNodeOrEdge(baseTree, { edgeId }),
+      };
+    });
+    showToast('ตัดเส้นสายสัมพันธ์ในผังครอบครัวแล้ว', 'info');
+  };
+
+  const handleRenameClan = (clanName: string) => {
+    const clean = clanName.trim();
+    if (!clean) return;
+    setSession((prev) => {
+      const baseTree =
+        prev.familyTree || buildInitialFamilyTree(prev.world, prev.cast, prev.turn);
+      return {
+        ...prev,
+        familyTree: {
+          ...baseTree,
+          clanName: clean,
+        },
+      };
+    });
+    showToast(`เปลี่ยนชื่อตระกูลเป็น "${clean}" แล้ว`, 'success');
+  };
+
+  const handleStorytellerDraftChange = (
+    updater: React.SetStateAction<StorytellerGenesisInput>,
+  ) => {
+    setStorytellerDraft((prev) => {
+      const next = typeof updater === 'function' ? updater(prev) : updater;
+      if (session.storytellerPendingSetup) {
+        const nextAdultEnabled =
+          settings.contentFilter === 'sfw' ? false : Boolean(next.adultProfile?.enabled);
+        const prevAdultEnabled = Boolean(prev.adultProfile?.enabled);
+        const safeProfile =
+          settings.contentFilter === 'sfw'
+            ? { ...DEFAULT_ADULT_PROFILE, enabled: false }
+            : normalizeAdultProfile(next.adultProfile, nextAdultEnabled);
+        if (
+          prevAdultEnabled !== nextAdultEnabled ||
+          JSON.stringify(prev.adultProfile) !== JSON.stringify(next.adultProfile)
+        ) {
+          setSession((curr) =>
+            curr.storytellerPendingSetup
+              ? {
+                  ...curr,
+                  matureMode: nextAdultEnabled,
+                  adultProfile: safeProfile,
+                  world: {
+                    ...curr.world,
+                    isMature: nextAdultEnabled,
+                    adultProfile: safeProfile,
+                  },
+                }
+              : curr,
+          );
+          if (prevAdultEnabled !== nextAdultEnabled && settings.contentFilter !== 'sfw') {
+            showToast(
+              nextAdultEnabled
+                ? 'เปิด Adult Mode 18+ อัตโนมัติแล้ว · เปลี่ยนเป็นธีม Crimson'
+                : 'ปิด Adult Mode 18+ ใน Storyteller แล้ว',
+              nextAdultEnabled ? 'info' : 'success',
+            );
+          }
+        }
+      }
+      return next;
+    });
+  };
+
   const allWorlds = useMemo(() => [...customWorlds, ...PRESET_WORLDS], [customWorlds]);
   const primaryCast =
     session.cast.find((c) => c.id === session.activeSpotlightCastId) ||
@@ -3722,7 +3973,7 @@ export default function App() {
               { id: 'discover', label: 'ค้นพบเรื่อง', icon: Compass },
               { id: 'history', label: 'ประวัติการเล่น', icon: History },
               { id: 'play', label: 'เล่นต่อ', icon: Play },
-              { id: 'settings', label: 'เซฟ & ตั้งค่า', icon: Settings },
+              { id: 'settings', label: 'ตั้งค่า', icon: Settings },
             ] as const
           ).map((tab) => {
             const TabIcon = tab.icon;
@@ -3820,10 +4071,10 @@ export default function App() {
         {activeTab === 'play' && (
           <div className="flex-1 flex flex-col max-w-5xl w-full mx-auto px-4 lg:px-8 py-4 gap-4">
             {/* Active Story Header & Story Sub-Tabs + Engine Badge */}
-            <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 pb-3 border-b border-white/10">
+            <div className="flex flex-col gap-3 pb-3 border-b border-white/10">
               <div className="min-w-0">
                 <div className="flex flex-wrap items-center gap-2">
-                  <div className="text-sm sm:text-base font-semibold text-white truncate">
+                  <div className="text-base sm:text-lg font-semibold text-white">
                     {session.world.title}
                   </div>
                   <span className="text-[11px] font-mono text-emerald-300">· Open-End</span>
@@ -3854,68 +4105,56 @@ export default function App() {
                     </span>
                   )}
                 </div>
-                <div className="text-xs text-slate-400 truncate mt-0.5">
+                <div className="text-xs text-slate-400 mt-0.5 flex flex-wrap items-center gap-x-1.5 gap-y-0.5">
                   <span className="font-mono tabular-nums text-[var(--nl-secondary)]">
                     บทที่ {session.arcNumber}.{session.episodeNumber} · จังหวะ {session.turn}
                   </span>
-                  <span aria-hidden="true"> · </span>
+                  <span aria-hidden="true">·</span>
                   <span>
                     {getCurrentRealmAndSubLocation(session).currentRealm?.name || 'แดนหลัก'} ·{' '}
                     {session.location}
                   </span>
-                  <span aria-hidden="true"> · </span>
+                  <span aria-hidden="true">·</span>
                   <span className="font-mono tabular-nums text-slate-500">
                     เล่นล่าสุด {formatThaiDateTime(session.lastPlayedAt)}
                   </span>
                 </div>
               </div>
 
-              <div className="flex flex-wrap items-center gap-2 self-start lg:self-auto max-w-full">
-                <button
-                  type="button"
-                  onClick={() => setShowAdultDrawer(true)}
-                  aria-pressed={Boolean(session.matureMode)}
-                  title="ตั้งค่าและควบคุมโหมดผู้ใหญ่ 18+ แบบละเอียด (ความรุนแรง การกดขี่/ทาส ล่อแหลม ดาร์กจิตวิทยา)"
-                  className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border text-xs font-medium whitespace-nowrap shrink-0 transition-colors ${
-                    session.matureMode
-                      ? 'bg-[#e11d48] border-rose-400/70 text-white shadow-lg shadow-rose-950/50'
-                      : 'bg-[var(--nl-surface)] hover:bg-white/10 border-white/12 text-slate-300 hover:text-white'
-                  }`}
-                >
-                  <Flame className="w-3.5 h-3.5" />
-                  <span>{session.matureMode ? '18+ Crimson: เปิด' : '18+'}</span>
-                </button>
-
+              <div className="flex flex-wrap items-center gap-2 self-start max-w-full">
                 <div className="inline-flex items-center p-1 rounded-xl bg-[var(--nl-surface)] border border-white/10 overflow-x-auto max-w-full">
                   {(
                     [
                       { id: 'stage', label: 'เนื้อเรื่อง', icon: BookOpen },
                       { id: 'character', label: 'ตัวละคร', icon: User },
+                      { id: 'relationships', label: 'ความสัมพันธ์', icon: Users },
                       { id: 'character_mode', label: 'คุยส่วนตัว', icon: Heart },
                       { id: 'map', label: 'แผนที่', icon: MapIcon },
                       { id: 'economy_politics', label: 'เศรษฐกิจและการเมือง', icon: Landmark },
                       { id: 'world_events', label: 'เหตุการณ์โลก', icon: History },
                       { id: 'achievements', label: 'ความสำเร็จ', icon: Trophy },
                     ] as const
-                  ).map((sub) => {
-                    const SubIcon = sub.icon;
-                    const active = storyTab === sub.id;
-                    return (
-                      <button
-                        key={sub.id}
-                        type="button"
-                        onClick={() => setStoryTab(sub.id)}
-                        className={`inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-lg text-xs font-medium whitespace-nowrap shrink-0 transition-colors ${
-                          active
-                            ? 'bg-[var(--nl-accent)] text-white'
-                            : 'text-slate-400 hover:text-slate-200 hover:bg-white/5'
-                        }`}
-                      >
-                        <SubIcon className="w-3.5 h-3.5" />
-                        <span>{sub.label}</span>
-                      </button>
-                    );
-                  })}
+                  )
+                    .filter((sub) => visibleStoryTabs.includes(sub.id))
+                    .map((sub) => {
+                      const SubIcon = sub.icon;
+                      const active = storyTab === sub.id;
+                      return (
+                        <button
+                          key={sub.id}
+                          type="button"
+                          onClick={() => setStoryTab(sub.id)}
+                          className={`inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-lg text-xs font-medium whitespace-nowrap shrink-0 transition-colors ${
+                            active
+                              ? 'bg-[var(--nl-accent)] text-white'
+                              : 'text-slate-400 hover:text-slate-200 hover:bg-white/5'
+                          }`}
+                        >
+                          <SubIcon className="w-3.5 h-3.5" />
+                          <span>{sub.label}</span>
+                        </button>
+                      );
+                    })}
                 </div>
               </div>
             </div>
@@ -4452,7 +4691,7 @@ export default function App() {
                       value={storytellerDraft}
                       sfwFiltered={settings.contentFilter === 'sfw'}
                       disabled={isBusy}
-                      onChange={setStorytellerDraft}
+                      onChange={handleStorytellerDraftChange}
                     />
                   )}
 
@@ -4718,1300 +4957,138 @@ export default function App() {
             )}
 
             {storyTab === 'character' && (
-              <div className="space-y-6 py-1">
-            {/* Protagonist RPG Sheet */}
-            <section className="rounded-2xl bg-[var(--nl-surface)] border border-[var(--nl-border)] p-5 space-y-5">
-              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-4 border-b border-white/10">
-                <div className="flex flex-col sm:flex-row sm:items-center gap-4">
-                  <AnimePortrait
-                    size="lg"
-                    characterId="protagonist"
-                    name={session.world.protagonist.name}
-                    appearance={session.world.protagonist.appearance}
-                    role={session.world.protagonist.role}
-                    gender={session.world.protagonist.gender}
-                    mood={session.world.protagonist.persona}
-                    personality={session.world.protagonist.persona}
-                    genre={session.world.genre}
-                    voiceTone={session.world.protagonist.voiceTone}
-                    portraitUrl={session.world.protagonist.portraitUrl}
-                    portraitManifest={session.world.protagonist.portraitManifest}
-                    animationProfileId={session.world.protagonist.animationProfileId}
-                    portraitAnimation={settings.portraitAnimation}
-                    emotionKey={session.protagonistEmotion || 'neutral'}
-                    animatedLoop={settings.animationsEnabled}
-                    isPainting={paintingPortraitKey === 'protagonist'}
-                    onAiPaint={() => handleAiPaintPortrait('protagonist')}
-                    customImageUrl={portraitImages['protagonist']}
-                    onUploadImage={(dataUrl) =>
-                      setPortraitImages((prev) => ({ ...prev, protagonist: dataUrl }))
+              <CharacterTabView
+                session={session}
+                settings={settings}
+                portraitImages={portraitImages}
+                paintingPortraitKey={paintingPortraitKey}
+                heroEvolvedNotice={heroEvolvedNotice}
+                isBusy={isBusy}
+                onAiPaintProtagonist={() => handleAiPaintPortrait('protagonist')}
+                onSetProtagonistImage={(dataUrl) =>
+                  setPortraitImages((prev) => {
+                    const next = { ...prev };
+                    if (dataUrl) {
+                      next.protagonist = dataUrl;
+                    } else {
+                      delete next.protagonist;
                     }
-                    onClearImage={() =>
-                      setPortraitImages((prev) => {
-                        const next = { ...prev };
-                        delete next.protagonist;
-                        return next;
-                      })
-                    }
-                  />
-                  <div className="flex-1 space-y-1.5">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <h2 className="text-lg font-semibold text-white">
-                        {session.world.protagonist.name}
-                      </h2>
-                      <span className="text-xs text-slate-400">
-                        · {session.world.protagonist.gender}
-                      </span>
-                      <span className="text-xs text-emerald-300">
-                        · {session.world.protagonist.raceName || 'Human (มนุษย์)'}
-                      </span>
-                      <span className="text-xs font-mono tabular-nums text-[var(--nl-secondary)]">
-                        · LV.{session.rpg.level}
-                      </span>
-                      <span
-                        className="text-xs font-mono font-bold"
-                        style={{ color: getOverallStatRank(session.rpg.stats).color }}
-                      >
-                        · Rank {getOverallStatRank(session.rpg.stats).rank} (Uncap)
-                      </span>
-                      {heroEvolvedNotice && (
-                        <span className="inline-flex items-center gap-1 text-xs font-mono text-emerald-300">
-                          · <TrendingUp className="w-3.5 h-3.5" /> พัฒนาตัวตนแล้ว
-                        </span>
-                      )}
-                    </div>
-                    <p className="text-sm text-violet-300">{session.world.protagonist.role}</p>
-                    <p className="text-xs text-slate-400">
-                      รูปลักษณ์: {session.world.protagonist.appearance || 'ตามเนื้อเรื่อง'}
-                    </p>
-                    <p className="text-xs text-slate-400">
-                      นิสัยที่ก่อตัว: {session.world.protagonist.personalityProfile?.summary || session.world.protagonist.persona}
-                    </p>
-                    <div className="flex flex-wrap items-center gap-2 pt-1.5">
-                      <label htmlFor="protagonist-voice-tone" className="text-xs text-slate-400">
-                        โทนเสียงพูด:
-                      </label>
-                      <select
-                        id="protagonist-voice-tone"
-                        aria-label={`โทนเสียงของ ${session.world.protagonist.name}`}
-                        value={normalizeVoiceToneId(session.world.protagonist.voiceTone)}
-                        onChange={(e) =>
-                          handleChangeProtagonistVoiceTone(e.target.value as VoiceToneId)
-                        }
-                        className="rounded-lg bg-[var(--nl-bg)] border border-white/15 px-2.5 py-1 text-xs text-white focus:outline-none focus:border-[var(--nl-secondary)]"
-                      >
-                        {VOICE_TONE_OPTIONS.map((opt) => (
-                          <option key={opt.id} value={opt.id}>
-                            {opt.label}
-                          </option>
-                        ))}
-                      </select>
-                      <button
-                        type="button"
-                        onClick={() =>
-                          handlePreviewVoiceTone(
-                            normalizeVoiceToneId(session.world.protagonist.voiceTone),
-                            session.world.protagonist.name,
-                          )
-                        }
-                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white/5 hover:bg-white/10 border border-white/12 text-xs text-slate-200 whitespace-nowrap transition-colors"
-                      >
-                        <Volume2 className="w-3 h-3 text-[var(--nl-secondary)]" />
-                        <span>ฟังตัวอย่าง</span>
-                      </button>
-                    </div>
-                  </div>
-                </div>
-
-                <div className="flex flex-col items-start sm:items-end gap-2 self-start sm:self-center">
-                  <button
-                    type="button"
-                    disabled={paintingPortraitKey !== null}
-                    onClick={() => handleAiPaintPortrait('protagonist')}
-                    className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-[var(--nl-accent)] hover:bg-[var(--nl-accent-hover)] text-xs font-medium text-white disabled:opacity-45 whitespace-nowrap shrink-0 transition-colors"
-                  >
-                    <Paintbrush
-                      className={`w-3.5 h-3.5 ${paintingPortraitKey === 'protagonist' ? 'animate-spin' : ''}`}
-                    />
-                    <span>
-                      {paintingPortraitKey === 'protagonist' ? 'กำลังวาดภาพ...' : 'วาดโปรไฟล์อนิเมะ AI'}
-                    </span>
-                  </button>
-                  <p className="text-[11px] text-slate-400 sm:text-right max-w-[230px]">
-                    ฟื้นฟู HP/MP ผ่านการตัดสินใจในแชท (นอนพัก, ทำสมาธิ, ดื่มน้ำยา, เวทย์รักษา)
-                  </p>
-                </div>
-              </div>
-
-              {/* Vitals & Stats */}
-              <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-                <div className="space-y-1.5">
-                  <div className="flex justify-between text-xs">
-                    <span className="text-slate-400">HP</span>
-                    <span className="font-mono tabular-nums text-emerald-300">
-                      {session.rpg.hp} / {session.rpg.maxHp}
-                    </span>
-                  </div>
-                  <div className="h-2 rounded-full bg-white/10 overflow-hidden">
-                    <div
-                      className="h-full bg-emerald-500 rounded-full"
-                      style={{
-                        width: `${Math.round((session.rpg.hp / Math.max(1, session.rpg.maxHp)) * 100)}%`,
-                      }}
-                    />
-                  </div>
-                </div>
-
-                <div className="space-y-1.5">
-                  <div className="flex justify-between text-xs">
-                    <span className="text-slate-400">MP</span>
-                    <span className="font-mono tabular-nums text-sky-300">
-                      {session.rpg.mp} / {session.rpg.maxMp}
-                    </span>
-                  </div>
-                  <div className="h-2 rounded-full bg-white/10 overflow-hidden">
-                    <div
-                      className="h-full bg-sky-500 rounded-full"
-                      style={{
-                        width: `${Math.round((session.rpg.mp / Math.max(1, session.rpg.maxMp)) * 100)}%`,
-                      }}
-                    />
-                  </div>
-                </div>
-
-                <div className="space-y-1.5">
-                  <div className="flex justify-between text-xs">
-                    <span className="text-slate-400">XP</span>
-                    <span className="font-mono tabular-nums text-amber-300">
-                      {session.rpg.xp} / {session.rpg.xpToNext}
-                    </span>
-                  </div>
-                  <div className="h-2 rounded-full bg-white/10 overflow-hidden">
-                    <div
-                      className="h-full bg-amber-400 rounded-full"
-                      style={{
-                        width: `${Math.round((session.rpg.xp / Math.max(1, session.rpg.xpToNext)) * 100)}%`,
-                      }}
-                    />
-                  </div>
-                </div>
-              </div>
-
-              {(session.rpg.unspentPoints || 0) > 0 && (
-                <div className="flex flex-wrap items-center justify-between gap-2 text-xs px-3 py-2 rounded-xl bg-amber-500/12 border border-amber-400/35 text-amber-200">
-                  <span>
-                    แต้มจาก Level Up! อัปเกรดสเตตัสได้ไม่จำกัด (+1 / +5 / +10) ควบคู่กับ Stat Mastery จากการใช้งานจริง
-                  </span>
-                  <span className="font-mono tabular-nums font-semibold">
-                    คงเหลือ {session.rpg.unspentPoints} แต้ม
-                  </span>
-                </div>
-              )}
-
-              <div className="grid grid-cols-2 sm:grid-cols-5 gap-2.5 pt-1">
-                {(
-                  [
-                    ['str', 'STR', session.rpg.stats.str],
-                    ['agi', 'AGI', session.rpg.stats.agi],
-                    ['int', 'INT', session.rpg.stats.int],
-                    ['cha', 'CHA', session.rpg.stats.cha],
-                    ['lck', 'LCK', session.rpg.stats.lck],
-                  ] as const
-                ).map(([statKey, label, val]) => {
-                  const unspent = session.rpg.unspentPoints || 0;
-                  const mastery = normalizeStatMastery(session.rpg.statMastery)[statKey];
-                  return (
-                    <div
-                      key={label}
-                      className="rounded-xl bg-[var(--nl-bg)] border border-white/10 py-2.5 px-2.5 text-center space-y-1.5"
-                    >
-                      <div className="flex items-center justify-center gap-1 text-[11px] font-mono text-slate-400">
-                        <span>{label}</span>
-                        <span>·</span>
-                        <span className="text-[var(--nl-secondary)]">{getStatRank(val)}</span>
-                      </div>
-                      <div className="text-base font-semibold font-mono tabular-nums text-white">
-                        {val}
-                      </div>
-                      {/* Usage-based Stat Mastery Bar */}
-                      <div className="space-y-1 text-left pt-0.5">
-                        <div className="flex items-center justify-between text-[10px] font-mono tabular-nums text-slate-400">
-                          <span>ฝึกฝน</span>
-                          <span className="text-sky-300">{mastery.progress}%</span>
-                        </div>
-                        <div className="h-1 rounded-full bg-white/10 overflow-hidden">
-                          <div
-                            className="h-full bg-sky-400 rounded-full transition-all duration-300"
-                            style={{ width: `${mastery.progress}%` }}
-                          />
-                        </div>
-                        <div className="text-[10px] font-mono tabular-nums text-slate-500 text-center">
-                          ใช้ {mastery.totalUses} ครั้ง
-                        </div>
-                        {mastery.lastReason && (
-                          <div
-                            className="text-[10px] text-slate-400 truncate text-center"
-                            title={mastery.lastReason}
-                          >
-                            {mastery.lastReason}
-                          </div>
-                        )}
-                      </div>
-                      {unspent > 0 && (
-                        <div className="flex items-center justify-center gap-1 pt-0.5">
-                          <button
-                            type="button"
-                            onClick={() => handleAllocateStat(statKey, 1)}
-                            className="flex-1 py-1 rounded-lg bg-[var(--nl-accent)] hover:bg-[var(--nl-accent-hover)] text-[11px] font-mono font-medium text-white transition-colors"
-                          >
-                            +1
-                          </button>
-                          {unspent >= 5 && (
-                            <button
-                              type="button"
-                              onClick={() => handleAllocateStat(statKey, 5)}
-                              className="px-1.5 py-1 rounded-lg bg-white/10 hover:bg-[var(--nl-accent)] text-[11px] font-mono text-slate-200 transition-colors"
-                            >
-                              +5
-                            </button>
-                          )}
-                          {unspent >= 10 && (
-                            <button
-                              type="button"
-                              onClick={() => handleAllocateStat(statKey, 10)}
-                              className="px-1.5 py-1 rounded-lg bg-white/10 hover:bg-[var(--nl-accent)] text-[11px] font-mono text-slate-200 transition-colors"
-                            >
-                              +10
-                            </button>
-                          )}
-                        </div>
-                      )}
-                    </div>
-                  );
-                })}
-              </div>
-
-              {/* Dynamic Personality & Race Codex */}
-              <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 pt-3 border-t border-white/10">
-                {/* Dynamic Personality Profile */}
-                <div className="rounded-xl bg-[var(--nl-bg)] border border-white/10 p-4 space-y-3">
-                  <div className="flex items-center justify-between gap-2">
-                    <h3 className="text-xs font-semibold text-white">
-                      นิสัยที่ก่อตัวจากการกระทำ (Dynamic Personality)
-                    </h3>
-                    <span className="text-[11px] font-mono tabular-nums text-violet-300">
-                      {(session.world.protagonist.personalityProfile?.traits || []).length} ลักษณะ
-                    </span>
-                  </div>
-                  <p className="text-xs text-slate-300 leading-relaxed">
-                    {session.world.protagonist.personalityProfile?.summary ||
-                      session.world.protagonist.persona}
-                  </p>
-                  <div className="grid grid-cols-5 gap-1.5 pt-1">
-                    {(
-                      [
-                        ['bold', 'กล้าลุย'],
-                        ['cautious', 'รอบคอบ'],
-                        ['empathetic', 'เห็นใจ'],
-                        ['cunning', 'เจ้าแผนการ'],
-                        ['curious', 'อยากรู้'],
-                      ] as const
-                    ).map(([tKey, tLabel]) => {
-                      const tVal =
-                        session.world.protagonist.personalityProfile?.tendencies?.[tKey] ?? 50;
-                      return (
-                        <div key={tKey} className="space-y-1 text-center">
-                          <div className="text-[10px] text-slate-400 truncate">{tLabel}</div>
-                          <div className="h-1.5 rounded-full bg-white/10 overflow-hidden">
-                            <div
-                              className="h-full bg-violet-400 rounded-full transition-all duration-300"
-                              style={{ width: `${tVal}%` }}
-                            />
-                          </div>
-                          <div className="text-[10px] font-mono tabular-nums text-slate-300">
-                            {tVal}
-                          </div>
-                        </div>
-                      );
-                    })}
-                  </div>
-                  {(session.world.protagonist.personalityProfile?.traits || []).length === 0 ? (
-                    <p className="text-[11px] text-slate-500">
-                      ยังไม่มีลักษณะนิสัยตายตัว — ระบบจะค่อยๆ สะสมนิสัยจากการตัดสินใจและการพูดคุยในแชท
-                    </p>
-                  ) : (
-                    <div className="space-y-1.5 max-h-40 overflow-y-auto pr-1">
-                      {(session.world.protagonist.personalityProfile?.traits || []).map((tr) => (
-                        <div
-                          key={tr.id}
-                          className="rounded-lg bg-[var(--nl-surface)] border border-white/8 px-3 py-2 space-y-0.5"
-                        >
-                          <div className="flex items-center justify-between text-xs">
-                            <span className="font-medium text-white">{tr.label}</span>
-                            <span className="font-mono tabular-nums text-violet-300">
-                              {tr.intensity}% · จังหวะ {tr.lastUpdatedTurn}
-                            </span>
-                          </div>
-                          <p className="text-[11px] text-slate-400">{tr.sourceDecision}</p>
-                        </div>
-                      ))}
-                    </div>
-                  )}
-                </div>
-
-                {/* Race Codex */}
-                <div className="rounded-xl bg-[var(--nl-bg)] border border-white/10 p-4 space-y-3">
-                  <div className="flex items-center justify-between gap-2">
-                    <h3 className="text-xs font-semibold text-white">
-                      สารานุกรมเผ่าพันธุ์ที่รู้จัก (Race Codex)
-                    </h3>
-                    <span className="text-[11px] font-mono tabular-nums text-emerald-300">
-                      {(session.races || []).length} เผ่าพันธุ์
-                    </span>
-                  </div>
-                  <p className="text-[11px] text-slate-400">
-                    เผ่าพันธุ์ใหม่จะเพิ่มขึ้นแบบ Dynamic เมื่อได้ยินเรื่องเล่า อ่านตำรา ศึกษาโบราณวัตถุ หรือพบเจอด้วยตนเอง
-                  </p>
-                  <div className="space-y-2 max-h-56 overflow-y-auto pr-1">
-                    {(session.races || []).map((race) => (
-                      <div
-                        key={race.id}
-                        className="rounded-lg bg-[var(--nl-surface)] border border-white/8 p-3 space-y-1"
-                      >
-                        <div className="flex items-center justify-between gap-2 text-xs">
-                          <span className="font-semibold text-white">{race.name}</span>
-                          <span className="font-mono tabular-nums text-[11px] text-emerald-300">
-                            ระดับความรู้ {race.knowledgeDepth}/3
-                          </span>
-                        </div>
-                        <div className="text-[11px] text-sky-300">
-                          แหล่งที่มา: {getRaceDiscoverySourceLabel(race.discoverySource)} ·{' '}
-                          {race.discoveryDetail}
-                        </div>
-                        <p className="text-[11px] text-slate-300 leading-relaxed">{race.summary}</p>
-                        <div className="text-[11px] text-amber-200/90">
-                          จุดเด่น: {race.racialBonuses}
-                        </div>
-                        <div className="text-[11px] text-slate-400">
-                          วัฒนธรรม: {race.culturalNotes}
-                        </div>
-                      </div>
-                    ))}
-                  </div>
-                </div>
-              </div>
-
-              {/* Skills, Items, Quests */}
-              <div className="grid grid-cols-1 lg:grid-cols-3 gap-5 pt-3 border-t border-white/10">
-                <div className="space-y-2.5">
-                  <h3 className="text-xs font-semibold text-slate-300">สกิล (คลิกเพื่อใช้งาน)</h3>
-                  <div className="space-y-2">
-                    {session.rpg.skills.map((skill) => (
-                      <button
-                        key={skill.id}
-                        type="button"
-                        onClick={() => {
-                          setStoryTab('stage');
-                          handleSendAction(`*ใช้สกิล "${skill.name}"*`);
-                        }}
-                        className="w-full text-left rounded-xl bg-[var(--nl-bg)] hover:bg-white/5 border border-white/10 p-3 transition-colors"
-                      >
-                        <div className="flex items-start justify-between gap-2 text-xs font-semibold text-white">
-                          <span className="leading-snug">{skill.name}</span>
-                          <span className="font-mono tabular-nums text-sky-300 shrink-0 whitespace-nowrap">
-                            <span className="text-amber-300 mr-1.5">
-                              {skill.evolutionStage || skill.tier || 'Basic'} · M.Lv.{skill.masteryLevel || 1} ·
-                            </span>
-                            {skill.mpCost} MP
-                          </span>
-                        </div>
-                        <p className="text-xs text-slate-400 mt-1">{skill.description}</p>
-                      </button>
-                    ))}
-                  </div>
-                </div>
-
-                {/* Slot-Limited Inventory + Bag Upgrade Link */}
-                <div className="space-y-2.5">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-300">
-                      <Backpack className="w-3.5 h-3.5 text-amber-300" />
-                      <span>สัมภาระ</span>
-                      <span className="font-mono tabular-nums text-amber-300">
-                        ({session.items.length}/{session.rpg.maxInventorySlots || DEFAULT_INVENTORY_SLOTS})
-                      </span>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() => setStoryTab('economy_politics')}
-                      className="text-[11px] text-[var(--nl-secondary)] hover:underline whitespace-nowrap shrink-0"
-                    >
-                      ซื้อกระเป๋าเพิ่มช่อง →
-                    </button>
-                  </div>
-                  <p className="text-[11px] text-slate-400">
-                    กระเป๋าปัจจุบัน: {session.rpg.equippedBagName || 'กระเป๋าผ้าเริ่มต้น'}
-                  </p>
-                  <div className="space-y-1.5">
-                    {session.items.length === 0 ? (
-                      <p className="text-xs text-slate-500">ไม่มีไอเทมในกระเป๋า</p>
-                    ) : (
-                      session.items.map((item, idx) => (
-                        <div
-                          key={`${item}-${idx}`}
-                          className="flex items-center justify-between gap-2 rounded-xl bg-[var(--nl-bg)] border border-white/10 px-3 py-2 text-xs text-slate-200"
-                        >
-                          <button
-                            type="button"
-                            disabled={isBusy}
-                            onClick={() => handleUseInventoryItem(item)}
-                            className="flex-1 text-left truncate hover:text-[var(--nl-secondary)] disabled:opacity-50 transition-colors"
-                          >
-                            {item}
-                          </button>
-                          <div className="flex items-center gap-1.5 shrink-0">
-                            <button
-                              type="button"
-                              disabled={isBusy}
-                              onClick={() => handleUseInventoryItem(item)}
-                              className="px-2 py-0.5 rounded bg-white/8 hover:bg-[var(--nl-accent)] text-[11px] text-[var(--nl-secondary)] hover:text-white disabled:opacity-50 whitespace-nowrap transition-colors"
-                            >
-                              ใช้
-                            </button>
-                            <button
-                              type="button"
-                              disabled={isBusy}
-                              onClick={() => handleDiscardItem(idx)}
-                              className="p-1 rounded text-slate-500 hover:text-rose-400 disabled:opacity-50 transition-colors"
-                              title={`ทิ้ง ${item}`}
-                              aria-label={`ทิ้ง ${item}`}
-                            >
-                              <Trash2 className="w-3.5 h-3.5" />
-                            </button>
-                          </div>
-                        </div>
-                      ))
-                    )}
-                  </div>
-                </div>
-
-                {/* Overhauled Dynamic Quests */}
-                <div className="space-y-2.5">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <h3 className="text-xs font-semibold text-slate-300">
-                      เควสและเป้าหมาย ({session.rpg.quests.length})
-                    </h3>
-                  </div>
-                  <div className="flex flex-wrap items-center gap-1">
-                    {(
-                      [
-                        ['all', 'ทั้งหมด'],
-                        ['personal', 'ส่วนตัว'],
-                        ['npc_request', 'คำขอตัวละคร'],
-                        ['world_event', 'เหตุการณ์โลก'],
-                      ] as const
-                    ).map(([catKey, catLabel]) => (
-                      <button
-                        key={catKey}
-                        type="button"
-                        onClick={() => setQuestCategoryFilter(catKey)}
-                        className={`px-2 py-1 rounded-lg text-[11px] font-medium whitespace-nowrap transition-colors ${
-                          questCategoryFilter === catKey
-                            ? 'bg-[var(--nl-accent)] text-white'
-                            : 'bg-[var(--nl-bg)] text-slate-400 hover:text-slate-200 border border-white/10'
-                        }`}
-                      >
-                        {catLabel}
-                      </button>
-                    ))}
-                  </div>
-                  <div className="space-y-2 max-h-96 overflow-y-auto pr-1">
-                    {session.rpg.quests
-                      .filter(
-                        (q) =>
-                          questCategoryFilter === 'all' ||
-                          (q.category || 'personal') === questCategoryFilter,
-                      )
-                      .map((q) => {
-                        const normQ = normalizeQuestEntry(q, session.turn);
-                        const catName =
-                          normQ.category === 'npc_request'
-                            ? 'คำขอตัวละคร'
-                            : normQ.category === 'world_event'
-                              ? 'เหตุการณ์โลก'
-                              : 'เป้าหมายส่วนตัว';
-                        return (
-                          <div
-                            key={normQ.id}
-                            className="rounded-xl bg-[var(--nl-bg)] border border-white/10 p-3 text-xs space-y-2"
-                          >
-                            <div className="flex items-start justify-between gap-2">
-                              <div className="space-y-0.5 min-w-0">
-                                <div className="text-[11px] text-slate-400">
-                                  {catName}
-                                  {normQ.giverNpcName ? ` · จาก ${normQ.giverNpcName}` : ''}
-                                </div>
-                                <div
-                                  className={`font-semibold ${
-                                    normQ.status === 'completed'
-                                      ? 'line-through text-slate-400'
-                                      : normQ.status === 'failed'
-                                        ? 'text-rose-400'
-                                        : 'text-white'
-                                  }`}
-                                >
-                                  {normQ.title}
-                                </div>
-                              </div>
-                              <span
-                                className={`font-mono tabular-nums text-[11px] shrink-0 whitespace-nowrap ${
-                                  normQ.status === 'completed'
-                                    ? 'text-emerald-400'
-                                    : normQ.status === 'failed'
-                                      ? 'text-rose-400'
-                                      : 'text-amber-300'
-                                }`}
-                              >
-                                {normQ.status === 'completed'
-                                  ? 'สำเร็จ 100%'
-                                  : normQ.status === 'failed'
-                                    ? 'ล้มเหลว'
-                                    : `${normQ.progressPercent ?? 0}%`}
-                              </span>
-                            </div>
-
-                            {normQ.description && (
-                              <p className="text-[11px] text-slate-300 leading-relaxed">
-                                {normQ.description}
-                              </p>
-                            )}
-
-                            <div className="h-1 rounded-full bg-white/10 overflow-hidden">
-                              <div
-                                className={`h-full rounded-full transition-all duration-300 ${
-                                  normQ.status === 'completed'
-                                    ? 'bg-emerald-400'
-                                    : normQ.status === 'failed'
-                                      ? 'bg-rose-500'
-                                      : 'bg-amber-400'
-                                }`}
-                                style={{ width: `${normQ.progressPercent ?? 0}%` }}
-                              />
-                            </div>
-
-                            {normQ.milestones && normQ.milestones.length > 0 && (
-                              <ul className="space-y-1 pt-0.5">
-                                {normQ.milestones.map((ms) => (
-                                  <li
-                                    key={ms.id}
-                                    className={`flex items-start gap-1.5 text-[11px] ${
-                                      ms.done ? 'text-emerald-300 line-through' : 'text-slate-300'
-                                    }`}
-                                  >
-                                    {ms.done ? (
-                                      <CheckCircle2 className="w-3.5 h-3.5 shrink-0 mt-0.5 text-emerald-400" />
-                                    ) : (
-                                      <Circle className="w-3.5 h-3.5 shrink-0 mt-0.5 text-slate-500" />
-                                    )}
-                                    <span>{ms.label}</span>
-                                  </li>
-                                ))}
-                              </ul>
-                            )}
-
-                            {normQ.rewardSummary && (
-                              <div className="text-[11px] text-sky-300">
-                                รางวัล: {normQ.rewardSummary}
-                              </div>
-                            )}
-                            {normQ.lastUpdateNote && (
-                              <div className="text-[11px] text-slate-400 border-t border-white/8 pt-1">
-                                อัปเดตล่าสุด: {normQ.lastUpdateNote}
-                              </div>
-                            )}
-                          </div>
-                        );
-                      })}
-                  </div>
-                </div>
-              </div>
-            </section>
-
-            <SystemFusionPanel
-              session={session}
-              dungeonMindEnabled={settings.dungeonMindEnabled}
-              onToggleDungeonMind={() =>
-                setSettings((prev) => ({ ...prev, dungeonMindEnabled: !prev.dungeonMindEnabled }))
-              }
-              onSelectTitle={handleSelectTitle}
-              onFuseSkills={handleFuseSkills}
-              onTrainSkill={handleTrainSkill}
-              onEvolveSkill={handleEvolveSkill}
-              onOpenAchievements={() => setStoryTab('achievements')}
-            />
-
-            {/* Harem Roster & Bond Matrix */}
-            {(session.harem?.enabled ||
-              session.cast.some((c) => c.haremStatus && c.haremStatus !== 'none')) && (
-              <section className="rounded-2xl bg-[var(--nl-surface)] border border-pink-400/35 p-5 space-y-4">
-                <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-white/10">
-                  <div>
-                    <h2 className="text-sm font-semibold text-white flex items-center gap-2">
-                      <Heart className="w-4 h-4 text-pink-400" />
-                      <span>Harem Roster & Bond Matrix (เครือข่ายสายสัมพันธ์ฮาเร็ม)</span>
-                    </h2>
-                    <p className="text-xs text-slate-400 mt-0.5">
-                      ความกลมเกลียวของกลุ่ม{' '}
-                      <span className="font-mono tabular-nums text-pink-300">
-                        {session.harem?.harmony ?? 75}%
-                      </span>
-                      {' · '}
-                      โทน:{' '}
-                      {session.harem?.tone === 'adult'
-                        ? 'ผู้ใหญ่ 18+'
-                        : session.harem?.tone === 'dramatic'
-                          ? 'ดราม่า & หึงหวง'
-                          : 'โรแมนติกอนิเมะ'}
-                      {session.harem?.recentJealousyNote ? ` · ${session.harem.recentJealousyNote}` : ''}
-                    </p>
-                  </div>
-
-                  {session.cast.length > 0 && (
-                    <div className="flex flex-wrap items-center gap-2">
-                      <button
-                        type="button"
-                        disabled={isBusy}
-                        onClick={() => {
-                          setStoryTab('stage');
-                          void handleSendAction(
-                            '*จัดฉากสนทนารวมกลุ่มกับสมาชิกฮาเร็มทั้งหมดและสร้างความกลมเกลียวในทีม*',
-                          );
-                        }}
-                        className="px-3 py-1.5 rounded-lg bg-pink-500/20 hover:bg-pink-500/30 border border-pink-400/45 text-xs font-medium text-pink-100 disabled:opacity-45"
-                      >
-                        ฉากสนทนารวมกลุ่ม
-                      </button>
-                      <button
-                        type="button"
-                        disabled={isBusy}
-                        onClick={() => {
-                          setStoryTab('stage');
-                          void handleSendAction(
-                            '*ใช้เวลาพักแรมและสานสัมพันธ์ยามค่ำคืนกับสมาชิกฮาเร็มอย่างใกล้ชิด*',
-                          );
-                        }}
-                        className="px-3 py-1.5 rounded-lg bg-[var(--nl-accent)]/25 hover:bg-[var(--nl-accent)]/40 border border-[var(--nl-accent)]/50 text-xs font-medium text-white disabled:opacity-45"
-                      >
-                        ฉากสานสัมพันธ์ยามค่ำคืน
-                      </button>
-                    </div>
-                  )}
-                </div>
-
-                {session.cast.length === 0 ? (
-                  <p className="text-xs text-slate-400">
-                    เริ่มต้นแบบฉายเดี่ยว · สมาชิกฮาเร็มจะค่อยๆ ปรากฏตัวและเปิดใจเข้าร่วมระหว่างการผจญภัย
-                  </p>
-                ) : (
-                  <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-                    {session.cast.map((member) => {
-                      const enrichedMember = enrichCastMember(member, {
-                        mapNodes: session.map?.nodes,
-                        factions: session.politics?.factions,
-                        currentNodeId: session.map?.currentNodeId,
-                        timeOfDay: session.worldClock?.timeOfDay,
-                      });
-                      const archSpec = getHeroineArchetypeSpec(member.haremArchetype);
-                      const statusLabel = getHaremStatusLabelThai(member.haremStatus);
-                      const rom = enrichedMember.relationshipDimensions?.romanticInterest ?? 0;
-                      const jealousy = member.jealousy ?? 0;
-                      const isSpotlight = primaryCast?.id === member.id;
-                      const canManualInvite =
-                        (!member.haremStatus ||
-                          member.haremStatus === 'none' ||
-                          member.haremStatus === 'candidate') &&
-                        member.affinity >= 45;
-
-                      return (
-                        <div
-                          key={`harem-${member.id}`}
-                          className={`rounded-xl bg-[var(--nl-bg)] border p-3.5 space-y-2.5 ${
-                            isSpotlight ? 'border-pink-400/60' : 'border-white/10'
-                          }`}
-                        >
-                          <div className="flex items-center justify-between gap-2">
-                            <div className="min-w-0">
-                              <div className="text-xs font-semibold text-white truncate">
-                                {member.name}{' '}
-                                <span className="font-normal text-pink-300">
-                                  · {statusLabel}
-                                </span>
-                              </div>
-                              <div className="text-[11px] text-slate-400 truncate">
-                                {archSpec ? archSpec.shortLabel : member.role} · {member.mood}
-                              </div>
-                            </div>
-                            <div className="flex items-center gap-1.5 shrink-0">
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  setSession((prev) =>
-                                    switchSpotlightCharacterInSession(prev, member.id),
-                                  );
-                                  showToast(`โฟกัส ${member.name} บนเวทีแล้ว`, 'info');
-                                }}
-                                className={`px-2 py-1 rounded-lg text-[11px] border transition-colors ${
-                                  isSpotlight
-                                    ? 'bg-pink-500/25 border-pink-400 text-white font-medium'
-                                    : 'bg-white/5 border-white/10 text-slate-300 hover:text-white'
-                                }`}
-                              >
-                                {isSpotlight ? 'กำลังโฟกัส' : 'โฟกัสบนเวที'}
-                              </button>
-                              {canManualInvite && (
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    setSession((prev) => ({
-                                      ...prev,
-                                      harem: {
-                                        enabled: true,
-                                        tone: prev.harem?.tone || 'romantic',
-                                        harmony: prev.harem?.harmony ?? 75,
-                                        recentJealousyNote: prev.harem?.recentJealousyNote,
-                                      },
-                                      cast: prev.cast.map((c) =>
-                                        c.id === member.id
-                                          ? {
-                                              ...c,
-                                              haremStatus: 'member',
-                                              haremJoinedTurn: c.haremJoinedTurn || prev.turn,
-                                            }
-                                          : c,
-                                      ),
-                                      memories: [
-                                        ...prev.memories,
-                                        `${member.name} ตอบรับคำชวนเข้าร่วมสายสัมพันธ์ฮาเร็มของคุณ`,
-                                      ],
-                                    }));
-                                    showToast(`เชิญ ${member.name} เข้าสู่ฮาเร็มแล้ว`, 'success');
-                                  }}
-                                  className="px-2 py-1 rounded-lg bg-rose-500/20 hover:bg-rose-500/35 border border-rose-400/50 text-[11px] text-rose-100"
-                                >
-                                  เชิญเข้าฮาเร็ม
-                                </button>
-                              )}
-                            </div>
-                          </div>
-
-                          <div className="grid grid-cols-3 gap-2 text-[10px] font-mono tabular-nums">
-                            <div>
-                              <div className="flex justify-between text-slate-400">
-                                <span>ผูกพัน</span>
-                                <span className="text-sky-300">{member.affinity}%</span>
-                              </div>
-                              <div className="mt-0.5 h-1 rounded-full bg-white/10 overflow-hidden">
-                                <div
-                                  className="h-full bg-sky-400"
-                                  style={{ width: `${member.affinity}%` }}
-                                />
-                              </div>
-                            </div>
-                            <div>
-                              <div className="flex justify-between text-slate-400">
-                                <span>หวั่นไหว</span>
-                                <span className="text-pink-300">{rom}%</span>
-                              </div>
-                              <div className="mt-0.5 h-1 rounded-full bg-white/10 overflow-hidden">
-                                <div
-                                  className="h-full bg-pink-400"
-                                  style={{ width: `${rom}%` }}
-                                />
-                              </div>
-                            </div>
-                            <div>
-                              <div className="flex justify-between text-slate-400">
-                                <span>หึงหวง</span>
-                                <span className="text-rose-300">{jealousy}%</span>
-                              </div>
-                              <div className="mt-0.5 h-1 rounded-full bg-white/10 overflow-hidden">
-                                <div
-                                  className="h-full bg-rose-500"
-                                  style={{ width: `${jealousy}%` }}
-                                />
-                              </div>
-                            </div>
-                          </div>
-                        </div>
-                      );
-                    })}
-                  </div>
-                )}
-              </section>
-            )}
-
-            {/* Cast Directory & Progressive NPC Knowledge Discovery */}
-            <section className="rounded-2xl bg-[var(--nl-surface)] border border-[var(--nl-border)] p-5 space-y-4">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <h2 className="text-sm font-semibold text-white flex items-center gap-2">
-                  <Heart className="w-4 h-4 text-rose-400" />
-                  <span>ตัวละครที่พบในเรื่อง & ข้อมูลเชิงลึก ({session.cast.length})</span>
-                </h2>
-                <div className="flex flex-wrap items-center gap-2">
-                  {!session.harem?.enabled && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setSession((prev) => ({
-                          ...prev,
-                          harem: {
-                            enabled: true,
-                            tone: prev.world.haremConfig?.tone || 'romantic',
-                            harmony: 75,
-                          },
-                          world: {
-                            ...prev.world,
-                            haremConfig: normalizeHaremConfig(prev.world.haremConfig, true),
-                          },
-                        }));
-                        showToast('เปิดใช้งานระบบฮาเร็มแบบสะสมในรอบเล่นนี้แล้ว', 'success');
-                      }}
-                      className="px-2.5 py-1 rounded-lg bg-pink-500/15 hover:bg-pink-500/25 border border-pink-400/40 text-[11px] text-pink-200"
-                    >
-                      + เปิดระบบฮาเร็มระหว่างเล่น
-                    </button>
-                  )}
-                  <span className="text-xs text-slate-400">
-                    ข้อมูลลับและสเตตัสจะค่อยๆ เปิดเผยผ่านการสนทนาและความสัมพันธ์
-                  </span>
-                </div>
-              </div>
-
-              {session.cast.length === 0 ? (
-                <p className="text-xs text-slate-400">
-                  ขณะนี้คุณกำลังเดินทางแบบฉายเดี่ยว ตัวละครใหม่จะถูกสร้างโปรไฟล์อัตโนมัติเมื่อพบเจอในเนื้อเรื่อง
-                </p>
-              ) : (
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                  {session.cast.map((char) => {
-                    const enrichedChar = enrichCastMember(char, {
-                      mapNodes: session.map?.nodes,
-                      factions: session.politics?.factions,
-                      currentNodeId: session.map?.currentNodeId,
-                      timeOfDay: session.worldClock?.timeOfDay,
-                    });
-                    const aff = typeof char.affinity === 'number' ? char.affinity : 35;
-                    const tier = char.relationshipTier || getRelationshipTier(aff);
-                    const kp = char.knowledgeProfile;
-                    const known = new Set(kp?.knownFields || ['name', 'appearance']);
-                    const knowledgePct = kp ? kp.knowledgePercent : 22;
-                    const barColor =
-                      aff >= 80
-                        ? '#f43f5e'
-                        : aff >= 60
-                          ? '#a78bfa'
-                          : aff >= 40
-                            ? '#38bdf8'
-                            : '#94a3b8';
-
-                    return (
-                      <div
-                        key={char.id}
-                        className="rounded-xl bg-[var(--nl-bg)] border border-white/10 p-4 space-y-3"
-                      >
-                        <div className="flex items-start gap-3.5">
-                          <AnimePortrait
-                            size="md"
-                            characterId={char.id}
-                            name={char.name}
-                            appearance={char.appearance}
-                            role={known.has('role') ? char.role : 'ตัวละครที่เพิ่งพบ'}
-                            gender={char.gender}
-                            mood={char.mood}
-                            personality={char.stance}
-                            genre={session.world.genre}
-                            voiceTone={char.voiceTone}
-                            portraitUrl={char.portraitUrl}
-                            portraitManifest={char.portraitManifest}
-                            animationProfileId={char.animationProfileId}
-                            portraitAnimation={settings.portraitAnimation}
-                            emotionKey={char.currentEmotion || (char.isPrimary ? latestNarratorMsg?.emotion : 'neutral')}
-                            animatedLoop={settings.animationsEnabled}
-                            tension={session.tension}
-                            affinity={aff}
-                            relationshipTier={tier}
-                            isPainting={paintingPortraitKey === char.id}
-                            onAiPaint={() => handleAiPaintPortrait(char.id)}
-                            customImageUrl={portraitImages[char.id]}
-                            onUploadImage={(dataUrl) =>
-                              setPortraitImages((prev) => ({ ...prev, [char.id]: dataUrl }))
-                            }
-                            onClearImage={() =>
-                              setPortraitImages((prev) => {
-                                const next = { ...prev };
-                                delete next[char.id];
-                                return next;
-                              })
-                            }
-                          />
-                          <div className="min-w-0 flex-1 space-y-1.5">
-                            <div className="flex items-start justify-between gap-2">
-                              <div className="text-sm font-semibold text-white">
-                                {char.name}{' '}
-                                <span className="text-xs font-normal text-slate-400">
-                                  · {char.gender}
-                                </span>
-                                {known.has('race') && char.raceName && (
-                                  <span className="text-xs font-normal text-emerald-300">
-                                    {' '}
-                                    · {char.raceName}
-                                  </span>
-                                )}
-                              </div>
-                              <button
-                                type="button"
-                                disabled={paintingPortraitKey !== null}
-                                onClick={() => handleAiPaintPortrait(char.id)}
-                                className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-white/5 hover:bg-[var(--nl-accent)] border border-white/10 text-[11px] text-slate-200 hover:text-white disabled:opacity-45 whitespace-nowrap shrink-0 transition-colors"
-                              >
-                                <Paintbrush
-                                  className={`w-3 h-3 ${paintingPortraitKey === char.id ? 'animate-spin' : ''}`}
-                                />
-                                <span>{paintingPortraitKey === char.id ? 'กำลังวาด...' : 'วาด AI'}</span>
-                              </button>
-                            </div>
-                            <div className="text-xs text-[var(--nl-secondary)]">
-                              {known.has('role') ? (
-                                char.role
-                              ) : (
-                                <span className="inline-flex items-center gap-1 text-slate-500">
-                                  <Lock className="w-3 h-3" /> บทบาทแท้จริงยังไม่เปิดเผย
-                                </span>
-                              )}
-                            </div>
-                            <div className="flex flex-wrap items-center gap-2 text-xs">
-                              <span className="text-amber-300">อารมณ์: {char.mood}</span>
-                              {char.stance && (
-                                <span className="text-slate-400">· จุดยืน: {char.stance}</span>
-                              )}
-                            </div>
-                            {char.appearance && (
-                              <p className="text-xs text-slate-400">{char.appearance}</p>
-                            )}
-
-                            {/* Progressive Knowledge Bar */}
-                            <div className="pt-1 space-y-1">
-                              <div className="flex items-center justify-between text-[11px]">
-                                <span className="text-slate-400">ความเข้าใจในตัวตน (Intel)</span>
-                                <span className="font-mono tabular-nums text-sky-300">
-                                  รู้จัก {knowledgePct}%
-                                </span>
-                              </div>
-                              <div className="h-1 rounded-full bg-white/10 overflow-hidden">
-                                <div
-                                  className="h-full bg-sky-400 rounded-full transition-all duration-300"
-                                  style={{ width: `${knowledgePct}%` }}
-                                />
-                              </div>
-                            </div>
-
-                            {/* Progressive Revealed Details */}
-                            <div className="space-y-1.5 pt-1 text-[11px]">
-                              {known.has('traits') && (kp?.revealedTraits?.length || char.personalityTraits?.length) ? (
-                                <div className="text-slate-300">
-                                  นิสัย:{' '}
-                                  <span className="text-violet-300">
-                                    {(kp?.revealedTraits?.length ? kp.revealedTraits : char.personalityTraits || []).join(' · ')}
-                                  </span>
-                                </div>
-                              ) : (
-                                <div className="flex items-center gap-1 text-slate-500">
-                                  <Lock className="w-3 h-3" /> นิสัยลึกๆ: ยังไม่ทราบ — สนทนาเพื่อเรียนรู้
-                                </div>
-                              )}
-
-                              {known.has('skills') && (kp?.revealedSkills?.length || char.skills?.length) ? (
-                                <div className="text-slate-300">
-                                  สกิล:{' '}
-                                  <span className="text-sky-300">
-                                    {(kp?.revealedSkills?.length
-                                      ? kp.revealedSkills
-                                      : (char.skills || []).map((s) => s.name)
-                                    ).join(' · ')}
-                                  </span>
-                                </div>
-                              ) : (
-                                <div className="flex items-center gap-1 text-slate-500">
-                                  <Lock className="w-3 h-3" /> สกิลเฉพาะตัว: ยังไม่เปิดเผย
-                                </div>
-                              )}
-
-                              {known.has('stats') && char.stats ? (
-                                <div className="flex flex-wrap items-center gap-2 font-mono tabular-nums text-slate-300">
-                                  <span>STR {char.stats.str}</span>
-                                  <span>· AGI {char.stats.agi}</span>
-                                  <span>· INT {char.stats.int}</span>
-                                  <span>· CHA {char.stats.cha}</span>
-                                  <span>· LCK {char.stats.lck}</span>
-                                </div>
-                              ) : (
-                                <div className="flex items-center gap-1 text-slate-500">
-                                  <Lock className="w-3 h-3" /> ค่าพลัง (Stats): ประเมินไม่ได้จนกว่าจะสนิทหรือประมือ
-                                </div>
-                              )}
-
-                              {known.has('backstory') && (kp?.revealedBackstory || char.backstory) ? (
-                                <p className="text-slate-300">
-                                  ภูมิหลัง: {kp?.revealedBackstory || char.backstory}
-                                </p>
-                              ) : null}
-
-                              {known.has('secret') && (kp?.revealedSecret || char.secret) ? (
-                                <p className="text-rose-300/90">
-                                  ความลับเบื้องหลัง: {kp?.revealedSecret || char.secret}
-                                </p>
-                              ) : (
-                                <p className="flex items-center gap-1 text-slate-500">
-                                  <Lock className="w-3 h-3" /> ความลับเบื้องหลัง: ยังถูกซ่อนไว้
-                                </p>
-                              )}
-                            </div>
-
-                            {/* Voice Tone Control */}
-                            <div className="pt-1 space-y-1">
-                              <div className="flex flex-wrap items-center gap-2">
-                                <label
-                                  htmlFor={`cast-tone-${char.id}`}
-                                  className="text-[11px] text-slate-400"
-                                >
-                                  โทนเสียงพูด:
-                                </label>
-                                <select
-                                  id={`cast-tone-${char.id}`}
-                                  aria-label={`โทนเสียงของ ${char.name}`}
-                                  value={normalizeVoiceToneId(char.voiceTone)}
-                                  onChange={(e) =>
-                                    handleChangeCastVoiceTone(
-                                      char.id,
-                                      e.target.value as VoiceToneId,
-                                    )
-                                  }
-                                  className="rounded-lg bg-[var(--nl-surface)] border border-white/12 px-2 py-1 text-xs text-white focus:outline-none focus:border-[var(--nl-secondary)]"
-                                >
-                                  {VOICE_TONE_OPTIONS.map((opt) => (
-                                    <option key={opt.id} value={opt.id}>
-                                      {opt.label}
-                                    </option>
-                                  ))}
-                                </select>
-                                <button
-                                  type="button"
-                                  onClick={() =>
-                                    handlePreviewVoiceTone(
-                                      normalizeVoiceToneId(char.voiceTone),
-                                      char.name,
-                                    )
-                                  }
-                                  className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-white/5 hover:bg-white/10 border border-white/10 text-[11px] text-slate-200 whitespace-nowrap transition-colors"
-                                >
-                                  <Volume2 className="w-3 h-3 text-[var(--nl-secondary)]" />
-                                  <span>ทดสอบเสียง</span>
-                                </button>
-                              </div>
-                              <p className="text-[11px] text-slate-400">
-                                {getVoiceToneProfile(char.voiceTone).description}
-                              </p>
-                            </div>
-                          </div>
-                        </div>
-
-                        {/* Affinity Bar */}
-                        <div className="space-y-1.5 pt-2 border-t border-white/8">
-                          <div className="flex items-center justify-between text-xs">
-                            <span className="text-slate-300">ระดับความสัมพันธ์: {tier}</span>
-                            <span className="font-mono tabular-nums text-rose-300">{aff}%</span>
-                          </div>
-                          <div className="h-1.5 rounded-full bg-white/10 overflow-hidden">
-                            <div
-                              className="h-full rounded-full transition-all duration-300"
-                              style={{ width: `${aff}%`, backgroundColor: barColor }}
-                            />
-                          </div>
-                        </div>
-
-                        {/* Living NPC Schedule, Goal & Character Mode Shortcut */}
-                        <div className="rounded-lg border border-white/10 bg-[var(--nl-surface)] p-2.5 space-y-1.5 text-[11px]">
-                          <div className="flex flex-wrap items-center justify-between gap-2">
-                            <span className="text-amber-300 font-medium">
-                              กิจวัตร: {enrichedChar.currentActivity}
-                            </span>
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setSelectedCharModeId(char.id);
-                                setStoryTab('character_mode');
-                              }}
-                              className="inline-flex items-center gap-1 rounded-lg bg-[var(--nl-accent)]/20 hover:bg-[var(--nl-accent)] border border-[var(--nl-accent)]/40 px-2.5 py-1 text-[11px] font-medium text-white transition-colors"
-                            >
-                              <Heart className="w-3 h-3" />
-                              <span>คุยส่วนตัว (Character Mode)</span>
-                            </button>
-                          </div>
-                          <div className="text-slate-300">
-                            เป้าหมาย: {enrichedChar.goals?.shortTerm} · มุมมอง: {enrichedChar.opinionAboutPlayer}
-                          </div>
-                          {enrichedChar.relationshipDimensions && (
-                            <div className="flex flex-wrap gap-2 text-[10px] font-mono text-slate-400">
-                              <span>ไว้ใจ {enrichedChar.relationshipDimensions.trust}</span>
-                              <span>· นับถือ {enrichedChar.relationshipDimensions.respect}</span>
-                              <span>· มิตรภาพ {enrichedChar.relationshipDimensions.friendship}</span>
-                              <span>· ระแวง {enrichedChar.relationshipDimensions.suspicion}</span>
-                              <span>· ความจำ {(enrichedChar.characterMemories || []).length}</span>
-                            </div>
-                          )}
-                        </div>
-
-                        {/* Trust Notes */}
-                        {Array.isArray(char.trustNotes) && char.trustNotes.length > 0 && (
-                          <div className="space-y-1 pt-1">
-                            <div className="text-[11px] text-slate-500">ความทรงจำร่วมกัน</div>
-                            <ul className="space-y-1">
-                              {char.trustNotes.slice(-3).map((note, nIdx) => (
-                                <li key={nIdx} className="text-xs text-slate-300">
-                                  · {note}
-                                </li>
-                              ))}
-                            </ul>
-                          </div>
-                        )}
-                      </div>
-                    );
-                  })}
-                </div>
-              )}
-            </section>
-
-            {/* Detailed Affinity Progression Log */}
-            <section className="rounded-2xl bg-[var(--nl-surface)] border border-white/10 p-5 space-y-4">
-              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                <div>
-                  <h2 className="text-sm font-semibold text-white flex items-center gap-2">
-                    <History className="w-4 h-4 text-[#38bdf8]" />
-                    <span>ประวัติการเปลี่ยนแปลงความสัมพันธ์</span>
-                  </h2>
-                  <p className="text-xs text-slate-400 mt-0.5">
-                    บันทึกทุกเหตุการณ์และจังหวะที่ความรู้สึกของตัวละครเปลี่ยนแปลงตลอดเรื่อง
-                  </p>
-                </div>
-
-                {session.cast.length > 1 && (
-                  <div className="inline-flex items-center gap-1 p-1 rounded-xl bg-[var(--nl-bg)] border border-white/10 overflow-x-auto">
-                    <button
-                      type="button"
-                      onClick={() => setAffinityFilterCharId('all')}
-                      className={`px-2.5 py-1 rounded-lg text-xs font-medium whitespace-nowrap transition-colors ${
-                        affinityFilterCharId === 'all'
-                          ? 'bg-[var(--nl-accent)] text-white'
-                          : 'text-slate-400 hover:text-slate-200'
-                      }`}
-                    >
-                      ทั้งหมด
-                    </button>
-                    {session.cast.map((c) => (
-                      <button
-                        key={c.id}
-                        type="button"
-                        onClick={() => setAffinityFilterCharId(c.id)}
-                        className={`px-2.5 py-1 rounded-lg text-xs font-medium whitespace-nowrap transition-colors ${
-                          affinityFilterCharId === c.id
-                            ? 'bg-[var(--nl-accent)] text-white'
-                            : 'text-slate-400 hover:text-slate-200'
-                        }`}
-                      >
-                        {c.name}
-                      </button>
-                    ))}
-                  </div>
-                )}
-              </div>
-
-              {(() => {
-                const filteredHistory = (session.affinityHistory || [])
-                  .filter(
-                    (entry) =>
-                      affinityFilterCharId === 'all' || entry.characterId === affinityFilterCharId,
-                  )
-                  .slice()
-                  .reverse();
-
-                if (filteredHistory.length === 0) {
-                  return (
-                    <p className="text-xs text-slate-400 py-3">
-                      ยังไม่มีประวัติการเปลี่ยนแปลงความสัมพันธ์ — พูดคุยหรือตัดสินใจในเนื้อเรื่องเพื่อดูพัฒนาการที่นี่
-                    </p>
-                  );
+                    return next;
+                  })
                 }
-
-                return (
-                  <div className="divide-y divide-white/8 border-t border-white/8 max-h-96 overflow-y-auto pr-1">
-                    {filteredHistory.map((entry) => {
-                      const isPositive = entry.delta > 0;
-                      const isNegative = entry.delta < 0;
-                      return (
-                        <div
-                          key={entry.id}
-                          className="py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2"
-                        >
-                          <div className="min-w-0 space-y-1">
-                            <div className="flex flex-wrap items-center gap-2 text-xs text-slate-400">
-                              <span className="font-mono tabular-nums text-[#38bdf8]">
-                                จังหวะ {entry.turn}
-                              </span>
-                              <span aria-hidden="true">·</span>
-                              <span className="font-mono tabular-nums">
-                                ARC {entry.arcNumber} EP.{entry.episodeNumber}
-                              </span>
-                              <span aria-hidden="true">·</span>
-                              <span className="font-medium text-white">{entry.characterName}</span>
-                              <span aria-hidden="true">·</span>
-                              <span className="text-slate-300">{entry.tier}</span>
-                            </div>
-                            <p className="text-xs sm:text-sm text-slate-200 leading-relaxed">
-                              {entry.description}
-                            </p>
-                          </div>
-
-                          <div className="flex items-center gap-3 shrink-0 self-start sm:self-center text-xs font-mono tabular-nums">
-                            <span
-                              className={
-                                isPositive
-                                  ? 'text-emerald-300'
-                                  : isNegative
-                                    ? 'text-rose-400'
-                                    : 'text-slate-400'
-                              }
-                            >
-                              {isPositive
-                                ? `เพิ่มขึ้น +${entry.delta}%`
-                                : isNegative
-                                  ? `ลดลง ${entry.delta}%`
-                                  : 'เริ่มต้น'}
-                            </span>
-                            <span className="text-slate-400">
-                              {entry.delta === 0
-                                ? `${entry.newAffinity}%`
-                                : `${entry.previousAffinity}% → ${entry.newAffinity}%`}
-                            </span>
-                          </div>
-                        </div>
-                      );
-                    })}
-                  </div>
-                );
-              })()}
-            </section>
-              </div>
+                onChangeProtagonistVoiceTone={handleChangeProtagonistVoiceTone}
+                onPreviewVoiceTone={handlePreviewVoiceTone}
+                onAllocateStat={handleAllocateStat}
+                onSendSkillAction={(skillName) => {
+                  setStoryTab('stage');
+                  void handleSendAction(`*ใช้สกิล "${skillName}"*`);
+                }}
+                onUseInventoryItem={handleUseInventoryItem}
+                onDiscardItem={handleDiscardItem}
+                onOpenEconomyTab={() => setStoryTab('economy_politics')}
+                onOpenAchievementsTab={() => setStoryTab('achievements')}
+                onToggleDungeonMind={() =>
+                  setSettings((prev) => ({
+                    ...prev,
+                    dungeonMindEnabled: !prev.dungeonMindEnabled,
+                  }))
+                }
+                onSelectTitle={handleSelectTitle}
+                onFuseSkills={handleFuseSkills}
+                onTrainSkill={handleTrainSkill}
+                onEvolveSkill={handleEvolveSkill}
+              />
             )}
+
+            {storyTab === 'relationships' && (
+              <RelationshipsTabView
+                session={session}
+                settings={settings}
+                portraitImages={portraitImages}
+                paintingPortraitKey={paintingPortraitKey}
+                isBusy={isBusy}
+                latestNarratorEmotion={latestNarratorMsg?.emotion || session.protagonistEmotion}
+                primaryCastId={primaryCast?.id || null}
+                onSetPortraitImage={(charId, dataUrl) =>
+                  setPortraitImages((prev) => {
+                    const next = { ...prev };
+                    if (dataUrl) {
+                      next[charId] = dataUrl;
+                    } else {
+                      delete next[charId];
+                    }
+                    return next;
+                  })
+                }
+                onAiPaintPortrait={handleAiPaintPortrait}
+                onChangeCastVoiceTone={handleChangeCastVoiceTone}
+                onPreviewVoiceTone={handlePreviewVoiceTone}
+                onOpenPrivateChat={(charId) => {
+                  setSelectedCharModeId(charId);
+                  setStoryTab('character_mode');
+                }}
+                onSendAction={(actionText) => {
+                  setStoryTab('stage');
+                  void handleSendAction(actionText);
+                }}
+                onFocusHaremCharacter={(charId) => {
+                  const target = session.cast.find((c) => c.id === charId);
+                  setSession((prev) => switchSpotlightCharacterInSession(prev, charId));
+                  if (target) showToast(`โฟกัส ${target.name} บนเวทีแล้ว`, 'info');
+                }}
+                onJoinHarem={(charId) => {
+                  const target = session.cast.find((c) => c.id === charId);
+                  setSession((prev) => ({
+                    ...prev,
+                    harem: {
+                      enabled: true,
+                      tone: prev.harem?.tone || 'romantic',
+                      harmony: prev.harem?.harmony ?? 75,
+                      recentJealousyNote: prev.harem?.recentJealousyNote,
+                    },
+                    cast: prev.cast.map((c) =>
+                      c.id === charId
+                        ? {
+                            ...c,
+                            haremStatus: 'member',
+                            haremJoinedTurn: c.haremJoinedTurn || prev.turn,
+                          }
+                        : c,
+                    ),
+                    memories: target
+                      ? [...prev.memories, `${target.name} ตอบรับคำชวนเข้าร่วมสายสัมพันธ์ฮาเร็มของคุณ`]
+                      : prev.memories,
+                  }));
+                  if (target) showToast(`เชิญ ${target.name} เข้าสู่ฮาเร็มแล้ว`, 'success');
+                }}
+                onEnableHaremInSession={() => {
+                  setSession((prev) => ({
+                    ...prev,
+                    harem: {
+                      enabled: true,
+                      tone: prev.world.haremConfig?.tone || 'romantic',
+                      harmony: 75,
+                    },
+                    world: {
+                      ...prev.world,
+                      haremConfig: normalizeHaremConfig(prev.world.haremConfig, true),
+                    },
+                  }));
+                  showToast('เปิดใช้งานระบบฮาเร็มแบบสะสมในรอบเล่นนี้แล้ว', 'success');
+                }}
+                onBondAction={handleBondAction}
+                onAddFamilyMember={handleAddFamilyMember}
+                onLinkFamilyMembers={handleLinkFamilyMembers}
+                onUpdateFamilyNode={handleUpdateFamilyNode}
+                onRemoveFamilyNode={handleRemoveFamilyNode}
+                onRemoveFamilyEdge={handleRemoveFamilyEdge}
+                onRenameClan={handleRenameClan}
+              />
+            )}
+
+
+
+
 
             {storyTab === 'map' && (
               <div className="space-y-6 py-1">
@@ -6196,17 +5273,30 @@ export default function App() {
               <section className="rounded-2xl bg-[var(--nl-surface)] border border-white/10 p-5 space-y-3">
                 <h2 className="text-sm font-semibold text-white">บันทึกความทรงจำ</h2>
                 <div className="space-y-2 max-h-80 overflow-y-auto pr-1">
-                  {session.memories.map((mem, idx) => (
-                    <div
-                      key={idx}
-                      className="rounded-xl bg-[var(--nl-bg)] border border-white/8 px-3.5 py-2.5 text-xs text-slate-300"
-                    >
-                      <span className="font-mono tabular-nums text-slate-500 mr-2">
-                        {String(idx + 1).padStart(2, '0')}.
-                      </span>
-                      {mem}
-                    </div>
-                  ))}
+                  {session.memories.map((mem, idx) => {
+                    const memLabel =
+                      typeof mem === 'string'
+                        ? mem
+                        : mem && typeof mem === 'object'
+                          ? String(
+                              (mem as Record<string, unknown>).summary ||
+                                (mem as Record<string, unknown>).name ||
+                                (mem as Record<string, unknown>).description ||
+                                '',
+                            )
+                          : String(mem || '');
+                    return (
+                      <div
+                        key={idx}
+                        className="rounded-xl bg-[var(--nl-bg)] border border-white/8 px-3.5 py-2.5 text-xs text-slate-300"
+                      >
+                        <span className="font-mono tabular-nums text-slate-500 mr-2">
+                          {String(idx + 1).padStart(2, '0')}.
+                        </span>
+                        {memLabel}
+                      </div>
+                    );
+                  })}
                 </div>
               </section>
 
@@ -6287,6 +5377,7 @@ export default function App() {
                 ledger={session.worldEventLedger || []}
                 consequenceFlags={session.consequenceFlags || []}
                 storyBranches={session.storyBranches || []}
+                eventBusLogs={session.eventBusLogs || []}
                 onTriggerWorldTick={(mins) =>
                   handleAdvanceWorldTime(
                     mins,
@@ -6307,605 +5398,59 @@ export default function App() {
         )}
 
         {activeTab === 'settings' && (
-          <div className="max-w-5xl w-full mx-auto px-4 lg:px-8 py-6 grid grid-cols-1 lg:grid-cols-2 gap-6">
-            {/* Save Slots */}
-            <section className="rounded-2xl bg-[var(--nl-surface)] border border-white/10 p-5 space-y-4">
-              <div className="flex items-center justify-between">
-                <h2 className="text-sm font-semibold text-white">คลังเซฟเกม</h2>
-                <div className="flex items-center gap-2">
-                  <button
-                    type="button"
-                    onClick={handleExportSession}
-                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-white/5 hover:bg-white/10 text-xs text-slate-300"
-                  >
-                    <Download className="w-3.5 h-3.5" />
-                    <span>ส่งออก</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => importFileRef.current?.click()}
-                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-white/5 hover:bg-white/10 text-xs text-slate-300"
-                  >
-                    <Upload className="w-3.5 h-3.5" />
-                    <span>นำเข้า</span>
-                  </button>
-                  <input
-                    ref={importFileRef}
-                    type="file"
-                    accept="application/json"
-                    onChange={handleImportSession}
-                    className="hidden"
-                  />
-                </div>
-              </div>
-
-              <form onSubmit={handleSaveSlot} className="flex gap-2">
-                <input
-                  type="text"
-                  value={newSaveLabel}
-                  onChange={(e) => setNewSaveLabel(e.target.value)}
-                  placeholder={`ตั้งชื่อเซฟ (ค่าเริ่มต้น: ${session.world.title})`}
-                  className="flex-1 rounded-xl bg-[var(--nl-bg)] border border-white/12 px-3 py-2 text-xs text-white"
-                />
-                <button
-                  type="submit"
-                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[var(--nl-accent)] hover:bg-[var(--nl-accent-hover)] text-xs font-medium text-white shrink-0"
-                >
-                  <Save className="w-3.5 h-3.5" />
-                  <span>บันทึก</span>
-                </button>
-              </form>
-
-              <div className="space-y-2 max-h-80 overflow-y-auto">
-                {saves.length === 0 ? (
-                  <p className="text-xs text-slate-500 py-4 text-center">
-                    ยังไม่มีรายการเซฟที่บันทึกไว้
-                  </p>
-                ) : (
-                  saves.map((slot) => (
-                    <div
-                      key={slot.id}
-                      className="rounded-xl bg-[var(--nl-bg)] border border-white/10 p-3 flex items-center justify-between gap-3"
-                    >
-                      <div className="min-w-0">
-                        <div className="text-xs font-semibold text-white truncate">
-                          {slot.label}
-                        </div>
-                        <div className="text-[11px] text-slate-400">
-                          {slot.savedAt} · ARC {slot.session.arcNumber || 1} EP.
-                          {slot.session.episodeNumber || slot.session.turn}
-                        </div>
-                      </div>
-                      <div className="flex items-center gap-1.5 shrink-0">
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setSession(normalizeSession(slot.session));
-                            setActiveTab('play');
-                            setStoryTab('stage');
-                            showToast(`โหลดเซฟ "${slot.label}" แล้ว`, 'success');
-                          }}
-                          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-white/5 hover:bg-[var(--nl-accent)] text-xs text-slate-200 hover:text-white transition-colors"
-                        >
-                          <FolderOpen className="w-3.5 h-3.5" />
-                          <span>โหลด</span>
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() =>
-                            setConfirmModal({
-                              title: `ลบเซฟ "${slot.label}"?`,
-                              description: 'ข้อมูลเซฟช่องนี้จะถูกลบออกจากเบราว์เซอร์ถาวร',
-                              confirmLabel: 'ลบเซฟ',
-                              tone: 'danger',
-                              onConfirm: () => {
-                                setConfirmModal(null);
-                                setSaves((prev) => prev.filter((s) => s.id !== slot.id));
-                                showToast(`ลบเซฟ "${slot.label}" แล้ว`, 'info');
-                              },
-                            })
-                          }
-                          className="p-1.5 rounded-lg text-slate-500 hover:text-rose-400"
-                          aria-label="ลบเซฟ"
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                        </button>
-                      </div>
-                    </div>
-                  ))
-                )}
-              </div>
-
-              {/* Full Backup Export/Import & Corrupted Save Rescue */}
-              <div className="rounded-xl bg-[var(--nl-bg)] border border-white/10 p-3.5 space-y-2.5">
-                <div className="text-xs font-semibold text-white">
-                  สำรองข้อมูลทั้งระบบ (Full Backup) & กู้คืนไฟล์เซฟเสียหาย
-                </div>
-                <p className="text-[11px] text-slate-400">
-                  ข้อมูลถูกจัดเก็บใน IndexedDB อัตโนมัติ และไฟล์สำรองทุกฉบับจะคัดกรองคีย์ลับออกก่อนส่งออกเสมอ
-                </p>
-                <div className="flex flex-wrap gap-2">
-                  <button
-                    type="button"
-                    onClick={handleExportFullBackup}
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[var(--nl-accent)]/20 hover:bg-[var(--nl-accent)]/35 border border-[var(--nl-accent)]/40 text-xs text-white transition-colors"
-                  >
-                    <Download className="w-3.5 h-3.5" />
-                    <span>ส่งออก Full Backup</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => importBackupRef.current?.click()}
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white/5 hover:bg-white/10 border border-white/10 text-xs text-slate-200 transition-colors"
-                  >
-                    <Upload className="w-3.5 h-3.5" />
-                    <span>นำเข้า Full Backup</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => rescueSaveRef.current?.click()}
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-amber-500/15 hover:bg-amber-500/25 border border-amber-400/35 text-xs text-amber-200 transition-colors"
-                  >
-                    <RefreshCw className="w-3.5 h-3.5" />
-                    <span>กู้คืนเซฟเก่า/เสียหาย</span>
-                  </button>
-                  <input
-                    ref={importBackupRef}
-                    type="file"
-                    accept="application/json"
-                    onChange={handleImportFullBackup}
-                    className="hidden"
-                  />
-                  <input
-                    ref={rescueSaveRef}
-                    type="file"
-                    accept="application/json"
-                    onChange={handleRecoverCorruptedSaveJson}
-                    className="hidden"
-                  />
-                </div>
-              </div>
-            </section>
-
-            {/* Studio Settings */}
-            <section className="rounded-2xl bg-[var(--nl-surface)] border border-[var(--nl-border)] p-5 space-y-4">
-              <h2 className="text-sm font-semibold text-white">ตั้งค่าสตูดิโอ ธีม & เสียงพากย์</h2>
-
-              {/* Theme Mode Switch (Crimson is reserved exclusively for Story Adult Mode) */}
-              <div className="rounded-xl bg-[var(--nl-bg)] border border-white/10 p-3.5 space-y-2.5">
-                <div className="flex items-center justify-between gap-2 text-xs">
-                  <div className="flex items-center gap-2 font-semibold text-white">
-                    <Palette className="w-4 h-4 text-[var(--nl-secondary)]" />
-                    <span>โทนสีสตูดิโอ</span>
-                  </div>
-                  <span className="text-[11px] text-slate-500">
-                    Crimson UI เปิดอัตโนมัติในโหมดผู้ใหญ่
-                  </span>
-                </div>
-                <div className="grid grid-cols-3 gap-2">
-                  <button
-                    type="button"
-                    onClick={() => setSettings((prev) => ({ ...prev, themeMode: 'luminum' }))}
-                    className={`px-2.5 py-2 rounded-lg border text-xs font-medium transition-colors ${
-                      settings.themeMode === 'luminum'
-                        ? 'bg-[#7c5cff] border-[#7c5cff] text-white'
-                        : 'bg-white/5 border-white/10 text-slate-300 hover:text-white'
-                    }`}
-                  >
-                    Luminum Obsidian
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setSettings((prev) => ({ ...prev, themeMode: 'emerald' }))}
-                    className={`px-2.5 py-2 rounded-lg border text-xs font-medium transition-colors ${
-                      settings.themeMode === 'emerald'
-                        ? 'bg-[#10b981] border-[#34d399] text-slate-950 font-semibold'
-                        : 'bg-white/5 border-white/10 text-slate-300 hover:text-white'
-                    }`}
-                  >
-                    Astral Emerald
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setSettings((prev) => ({ ...prev, themeMode: 'gold' }))}
-                    className={`px-2.5 py-2 rounded-lg border text-xs font-medium transition-colors ${
-                      settings.themeMode === 'gold'
-                        ? 'bg-[#d97706] border-[#fbbf24] text-slate-950 font-semibold'
-                        : 'bg-white/5 border-white/10 text-slate-300 hover:text-white'
-                    }`}
-                  >
-                    Imperial Gold
-                  </button>
-                </div>
-              </div>
-
-              <div className="rounded-xl bg-[var(--nl-bg)] border border-white/10 p-3.5 space-y-3">
-                <div className="flex items-center justify-between gap-3">
-                  <div>
-                    <div className="text-xs font-semibold text-white">
-                      Free Tier AI Engine (Gemini & Free Multi-Provider)
-                    </div>
-                    <div className="text-xs text-slate-400 mt-0.5">
-                      {aiServerConfigured === false
-                        ? 'ยังไม่พบคีย์ Free AI บนเซิร์ฟเวอร์ — กรุณาตั้งค่า GEMINI_API_KEY (หรือคีย์ฟรีค่ายอื่น) ใน Settings > Secrets'
-                        : aiRuntime.cooldownActive
-                          ? `ผู้ให้บริการ AI อยู่ในช่วง Cooldown (${Math.ceil(aiRuntime.cooldownRemainingMs / 1000)}s) — กดรีเฟรชหรือรอสักครู่แล้วลองใหม่`
-                          : `พร้อมใช้งาน ${aiRuntime.configuredProviders.length} ค่ายฟรี (${aiRuntime.configuredProviders.map((p) => FREE_PROVIDER_SPECS[p].shortName).join(', ')}) โดยใช้โมเดลหลักที่เลือกเป็นอันดับแรก`}
-                    </div>
-                  </div>
-                </div>
-
-                {/* Read-only server provider status badges */}
-                <div className="flex flex-wrap items-center gap-1.5 pt-1 border-t border-white/8">
-                  {FREE_PROVIDER_ORDER.map((providerId) => {
-                    const spec = FREE_PROVIDER_SPECS[providerId];
-                    const st = aiRuntime.providerStatuses?.[providerId];
-                    const isConfigured =
-                      st?.configured ?? aiRuntime.configuredProviders.includes(providerId);
-                    const isCooling = Boolean(st?.cooldownActive);
-                    const isBlocked = Boolean(st?.keyBlocked);
-                    return (
-                      <span
-                        key={providerId}
-                        data-testid={`provider-status-${providerId}`}
-                        title={`${spec.name} (${spec.freeTierNote})`}
-                        className={`inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-[10px] font-mono ${
-                          !isConfigured
-                            ? 'border-white/10 bg-white/[0.03] text-slate-500'
-                            : isBlocked
-                              ? 'border-rose-400/35 bg-rose-500/10 text-rose-300'
-                              : isCooling
-                                ? 'border-amber-400/35 bg-amber-500/10 text-amber-200'
-                                : 'border-emerald-400/35 bg-emerald-500/10 text-emerald-200'
-                        }`}
-                      >
-                        <span
-                          className={`w-1.5 h-1.5 rounded-full ${
-                            !isConfigured
-                              ? 'bg-slate-600'
-                              : isBlocked
-                                ? 'bg-rose-400'
-                                : isCooling
-                                  ? 'bg-amber-400'
-                                  : 'bg-emerald-400'
-                          }`}
-                        />
-                        {spec.shortName}
-                        {isCooling
-                          ? ` (${Math.ceil((st?.remainingMs || 0) / 1000)}s)`
-                          : isConfigured
-                            ? ' ✓'
-                            : ''}
-                      </span>
-                    );
-                  })}
-                  <button
-                    type="button"
-                    onClick={() => {
-                      resetAiCooldown()
-                        .then((health) => {
-                          setAiServerConfigured(health.aiConfigured);
-                          clearAiError();
-                          showToast(
-                            health.aiConfigured
-                              ? 'รีเฟรชสถานะและล้าง Cooldown AI เรียบร้อย'
-                              : 'รีเฟรชสถานะแล้ว (ยังไม่พบ API Key บนเซิร์ฟเวอร์)',
-                            'info',
-                          );
-                        })
-                        .catch(() => {
-                          aiRequestManager.clearCooldown();
-                          showToast('ล้างสถานะ Cooldown ฝั่งเครื่องแล้ว', 'info');
-                        });
-                    }}
-                    className="ml-auto inline-flex items-center gap-1 rounded-md border border-white/12 bg-white/5 hover:bg-white/10 px-2 py-0.5 text-[10px] text-slate-200 transition-colors"
-                  >
-                    <RefreshCw className="w-3 h-3" />
-                    รีเฟรช / ล้าง Cooldown
-                  </button>
-                </div>
-              </div>
-
-              <div className="space-y-1.5">
-                <label className="block text-xs text-slate-300">
-                  โหมดการทำงานของ AI (Free AI Primary & Multi-Provider Failover)
-                </label>
-                <select
-                  aria-label="โหมดการทำงานของ AI"
-                  value={settings.freeAiMode}
-                  onChange={(e) => {
-                    const nextMode = e.target.value as AppSettings['freeAiMode'];
-                    setSettings((prev) => ({
-                      ...prev,
-                      freeAiMode: nextMode,
-                      aiEnabled: true,
-                    }));
-                  }}
-                  className="w-full rounded-xl bg-[var(--nl-bg)] border border-white/12 px-3 py-2 text-xs text-white"
-                >
-                  <option value="auto">
-                    อัตโนมัติ: ใช้โมเดลฟรีที่เลือกเป็นหลัก + สลับค่ายฟรีสำรอง (แนะนำ)
-                  </option>
-                  <option value="gemini">Google Gemini Free Tier เท่านั้น</option>
-                </select>
-                <p className="text-[11px] text-slate-500">
-                  โหมดอัตโนมัติจะเรียกโมเดลฟรีที่เลือก (ค่าเริ่มต้นคือ Gemini 4 Hydrogen) ก่อน และหากติดโควตา (429) จะสลับไปยังค่ายฟรีอื่นที่ตั้งค่าไว้ (Groq / OpenRouter :free / Mistral / Cerebras) โดยอัตโนมัติ
-                </p>
-              </div>
-
-              <div className="space-y-1.5">
-                <label className="block text-xs text-slate-300">
-                  โมเดลหลักที่เลือกใช้ (Free-Tier & Zero-Cost Models หลายบริษัท)
-                </label>
-                <select
-                  aria-label="โมเดลหลักที่เลือกใช้"
-                  value={settings.geminiModel}
-                  onChange={(e) =>
-                    setSettings((prev) => ({
-                      ...prev,
-                      geminiModel: resolveFreeModel(e.target.value),
-                    }))
-                  }
-                  className="w-full rounded-xl bg-[var(--nl-bg)] border border-white/12 px-3 py-2 text-xs text-white"
-                >
-                  {FREE_PROVIDER_ORDER.map((providerId) => {
-                    const providerSpec = FREE_PROVIDER_SPECS[providerId];
-                    const models = FREE_MODEL_CATALOG.filter((m) => m.provider === providerId);
-                    return (
-                      <optgroup
-                        key={providerId}
-                        label={`${providerSpec.name} — ${providerSpec.freeTierNote}`}
-                      >
-                        {models.map((m) => (
-                          <option key={m.id} value={m.id}>
-                            {m.label}
-                          </option>
-                        ))}
-                      </optgroup>
-                    );
-                  })}
-                </select>
-                <p className="text-[11px] text-slate-500">
-                  ทุกตัวเลือกในรายการเป็นโมเดล Free Tier หรือ :free แบบไม่มีค่าใช้จ่าย การตั้งค่ากุญแจทำผ่านตัวแปรสภาพแวดล้อมฝั่งเซิร์ฟเวอร์เท่านั้น (Secrets / .env)
-                </p>
-              </div>
-
-              <div className="space-y-1.5">
-                <label className="block text-xs text-slate-300">
-                  ระดับความลึกการคิดของ AI (Thinking Depth)
-                </label>
-                <select
-                  aria-label="ระดับความลึกการคิดของ AI"
-                  value={settings.aiThinkingDepth}
-                  onChange={(e) =>
-                    setSettings((prev) => ({
-                      ...prev,
-                      aiThinkingDepth: e.target.value as AppSettings['aiThinkingDepth'],
-                    }))
-                  }
-                  className="w-full rounded-xl bg-[var(--nl-bg)] border border-white/12 px-3 py-2 text-xs text-white"
-                >
-                  <option value="fast">ตอบไว (Low Thinking · เน้นความเร็ว ลดอาการค้าง)</option>
-                  <option value="balanced">สมดุล (Medium Thinking · แนะนำ)</option>
-                  <option value="deep">คิดละเอียด (High Thinking · เนื้อเรื่องซับซ้อน ใช้เวลามากขึ้น)</option>
-                </select>
-                <p className="text-[11px] text-slate-500">
-                  ในโหมดอัตโนมัติ หากโมเดลหลักตอบช้าหรือโควตาเต็ม (429) ระบบจะสลับไปยังโมเดลสำรองฟรีค่ายอื่นให้อัตโนมัติ
-                </p>
-              </div>
-
-              {/* Mana & Arcane Credits */}
-              <div className="rounded-xl bg-[var(--nl-bg)] border border-white/10 p-3.5 space-y-2.5">
-                <div className="flex items-center justify-between gap-2 text-xs">
-                  <span className="font-semibold text-white">พลังงานมานา & Arcane Credits</span>
-                  <span className="font-mono tabular-nums text-[var(--nl-secondary)]">
-                    {credits.mana} Mana · {credits.arcane} Arcane · {credits.totalTurnsPlayed} จังหวะ
-                  </span>
-                </div>
-                <div className="flex flex-wrap gap-2">
-                  <button
-                    type="button"
-                    onClick={() => handleQuickManaAction('meditate')}
-                    className="px-3 py-1.5 rounded-lg bg-white/5 hover:bg-white/10 border border-white/10 text-xs text-slate-200 transition-colors"
-                  >
-                    ทำสมาธิ (+15 Mana)
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => handleQuickManaAction('restore')}
-                    className="px-3 py-1.5 rounded-lg bg-[var(--nl-accent)]/20 hover:bg-[var(--nl-accent)]/35 border border-[var(--nl-accent)]/40 text-xs text-white transition-colors"
-                  >
-                    ฟื้นพลังฉุกเฉิน (ใช้ 20 Mana → +25 HP / +30 MP)
-                  </button>
-                </div>
-              </div>
-
-              <div className="space-y-1.5">
-                <label className="block text-xs text-slate-300">
-                  สไตล์ผู้กำกับเนื้อเรื่อง (Narrative Director Style)
-                </label>
-                <select
-                  value={settings.narrativeDirectorStyle}
-                  onChange={(e) =>
-                    setSettings((prev) => ({
-                      ...prev,
-                      narrativeDirectorStyle: e.target.value as AppSettings['narrativeDirectorStyle'],
-                    }))
-                  }
-                  className="w-full rounded-xl bg-[var(--nl-bg)] border border-white/12 px-3 py-2 text-xs text-white"
-                >
-                  <option value="balanced">สมดุลทุกแนว (Balanced Anime)</option>
-                  <option value="shonen">Shonen Battle (แอ็กชันเดือด ตื่นรู้ ฉากต่อสู้เข้มข้น)</option>
-                  <option value="rofan">RoFan / Regression (การเมืองวัง จิตวิทยา นางร้ายย้อนเวลา)</option>
-                  <option value="seinen">Seinen Noir (หม่นลึก ปรัชญา ความตึงเครียดสูง)</option>
-                </select>
-              </div>
-
-              <div className="grid grid-cols-2 gap-3">
-                <div className="space-y-1.5">
-                  <label className="block text-xs text-slate-300">ความยาวบทบรรยาย</label>
-                  <select
-                    value={settings.proseLength}
-                    onChange={(e) =>
-                      setSettings((prev) => ({
-                        ...prev,
-                        proseLength: e.target.value as AppSettings['proseLength'],
-                      }))
-                    }
-                    className="w-full rounded-xl bg-[var(--nl-bg)] border border-white/12 px-3 py-2 text-xs text-white"
-                  >
-                    <option value="concise">กระชับ (1-2 ย่อหน้า)</option>
-                    <option value="balanced">สมดุล (2-3 ย่อหน้า)</option>
-                    <option value="rich">ละเอียด (3-4 ย่อหน้า)</option>
-                  </select>
-                </div>
-
-                <div className="space-y-1.5">
-                  <label className="block text-xs text-slate-300">ระดับความเข้มข้น</label>
-                  <select
-                    value={settings.dramaIntensity}
-                    onChange={(e) =>
-                      setSettings((prev) => ({
-                        ...prev,
-                        dramaIntensity: e.target.value as AppSettings['dramaIntensity'],
-                      }))
-                    }
-                    className="w-full rounded-xl bg-[var(--nl-bg)] border border-white/12 px-3 py-2 text-xs text-white"
-                  >
-                    <option value="grounded">สมจริง สุขุม</option>
-                    <option value="dramatic">สมดุลอนิเมะ</option>
-                    <option value="intense">ดราม่าเข้มข้น</option>
-                  </select>
-                </div>
-              </div>
-
-              {/* Typewriter, Dungeon Mind & Sound Effects */}
-              <div className="rounded-xl bg-[var(--nl-bg)] border border-white/10 p-3.5 space-y-2.5">
-                <label className="flex items-center justify-between text-xs text-slate-200 cursor-pointer">
-                  <span>ผู้ตัดสินอัตโนมัติ Dungeon Mind (สุ่มเช็กสเตตัสกลางฉาก)</span>
-                  <input
-                    type="checkbox"
-                    checked={settings.dungeonMindEnabled}
-                    onChange={(e) =>
-                      setSettings((prev) => ({ ...prev, dungeonMindEnabled: e.target.checked }))
-                    }
-                    className="w-4 h-4 accent-[var(--nl-accent)]"
-                  />
-                </label>
-                <label className="flex items-center justify-between text-xs text-slate-200 cursor-pointer">
-                  <span>กรองเนื้อหาเฉพาะโหมดปลอดภัย (SFW Filter)</span>
-                  <input
-                    type="checkbox"
-                    checked={settings.contentFilter === 'sfw'}
-                    onChange={(e) =>
-                      setSettings((prev) => ({
-                        ...prev,
-                        contentFilter: e.target.checked ? 'sfw' : 'all',
-                      }))
-                    }
-                    className="w-4 h-4 accent-[var(--nl-accent)]"
-                  />
-                </label>
-                <label className="flex items-center justify-between text-xs text-slate-200 cursor-pointer">
-                  <span>เอฟเฟกต์พิมพ์ดีดทีละตัวอักษร (Typewriter)</span>
-                  <input
-                    type="checkbox"
-                    checked={settings.typewriterEnabled}
-                    onChange={(e) =>
-                      setSettings((prev) => ({ ...prev, typewriterEnabled: e.target.checked }))
-                    }
-                    className="w-4 h-4 accent-[var(--nl-accent)]"
-                  />
-                </label>
-                <label className="flex items-center justify-between text-xs text-slate-200 cursor-pointer">
-                  <span>เสียงเอฟเฟกต์ (ทอยเต๋า, อัปเลเวล, ความสัมพันธ์)</span>
-                  <input
-                    type="checkbox"
-                    checked={settings.sfxEnabled}
-                    onChange={(e) =>
-                      setSettings((prev) => ({ ...prev, sfxEnabled: e.target.checked }))
-                    }
-                    className="w-4 h-4 accent-[var(--nl-accent)]"
-                  />
-                </label>
-                <label className="flex items-center justify-between text-xs text-slate-200 cursor-pointer">
-                  <span>แอนิเมชันและเอฟเฟกต์เคลื่อนไหว (Animations / Living 2D)</span>
-                  <input
-                    type="checkbox"
-                    checked={settings.animationsEnabled}
-                    onChange={(e) => {
-                      const nextEnabled = e.target.checked;
-                      setSettings((prev) => ({
-                        ...prev,
-                        animationsEnabled: nextEnabled,
-                        portraitAnimation: {
-                          ...prev.portraitAnimation,
-                          enabled: nextEnabled,
-                        },
-                      }));
-                    }}
-                    className="w-4 h-4 accent-[var(--nl-accent)]"
-                  />
-                </label>
-                <label className="flex items-center justify-between text-xs text-slate-200 cursor-pointer">
-                  <span>เสียงบรรยากาศอนิเมะ (Ambient Audio)</span>
-                  <input
-                    type="checkbox"
-                    checked={settings.ambientEnabled}
-                    onChange={(e) =>
-                      setSettings((prev) => ({ ...prev, ambientEnabled: e.target.checked }))
-                    }
-                    className="w-4 h-4 accent-[var(--nl-accent)]"
-                  />
-                </label>
-              </div>
-
-              <PortraitAnimationSettingsSection
-                settings={settings.portraitAnimation}
-                onChange={(nextPortraitAnim) =>
-                  setSettings((prev) => ({
-                    ...prev,
-                    animationsEnabled: nextPortraitAnim.enabled,
-                    portraitAnimation: nextPortraitAnim,
-                  }))
-                }
-              />
-
-              <div className="rounded-xl bg-[var(--nl-bg)] border border-white/10 p-3.5 space-y-3">
-                <label className="flex items-center justify-between text-xs text-slate-200 cursor-pointer">
-                  <span>เล่นเสียงพากย์ภาษาไทยอัตโนมัติทุกตอน</span>
-                  <input
-                    type="checkbox"
-                    checked={settings.ttsAutoPlay}
-                    onChange={(e) =>
-                      setSettings((prev) => ({ ...prev, ttsAutoPlay: e.target.checked }))
-                    }
-                    className="w-4 h-4 accent-[var(--nl-secondary)]"
-                  />
-                </label>
-                <div className="space-y-1">
-                  <div className="flex justify-between text-xs text-slate-400">
-                    <span>ความเร็วเสียงพากย์</span>
-                    <span className="font-mono tabular-nums">{settings.ttsRate.toFixed(1)}x</span>
-                  </div>
-                  <input
-                    type="range"
-                    min="0.7"
-                    max="1.4"
-                    step="0.1"
-                    value={settings.ttsRate}
-                    onChange={(e) =>
-                      setSettings((prev) => ({
-                        ...prev,
-                        ttsRate: parseFloat(e.target.value),
-                      }))
-                    }
-                    className="w-full accent-[var(--nl-secondary)]"
-                  />
-                </div>
-              </div>
-            </section>
-          </div>
+          <SettingsWorkspaceView
+            settings={settings}
+            onUpdateSettings={setSettings}
+            session={session}
+            saves={saves}
+            credits={credits}
+            aiServerConfigured={aiServerConfigured}
+            aiRuntime={aiRuntime}
+            onRefreshAiStatus={() => {
+              resetAiCooldown()
+                .then((health) => {
+                  setAiServerConfigured(health.aiConfigured);
+                  clearAiError();
+                  showToast(
+                    health.aiConfigured
+                      ? 'รีเฟรชสถานะและล้าง Cooldown AI เรียบร้อย'
+                      : 'รีเฟรชสถานะแล้ว (ยังไม่พบ API Key บนเซิร์ฟเวอร์)',
+                    'info',
+                  );
+                })
+                .catch(() => {
+                  aiRequestManager.clearCooldown();
+                  showToast('ล้างสถานะ Cooldown ฝั่งเครื่องแล้ว', 'info');
+                });
+            }}
+            onQuickManaAction={handleQuickManaAction}
+            onUpdateAdultProfile={handleUpdateAdultProfile}
+            onSaveSlot={handleSaveSlot}
+            onLoadSlot={(slot) => {
+              setSession(normalizeSession(slot.session));
+              setActiveTab('play');
+              setStoryTab('stage');
+              showToast(`โหลดเซฟ "${slot.label}" แล้ว`, 'success');
+            }}
+            onDeleteSlot={(slot) =>
+              setConfirmModal({
+                title: `ลบเซฟ "${slot.label}"?`,
+                description: 'ข้อมูลเซฟช่องนี้จะถูกลบออกจากเบราว์เซอร์ถาวร',
+                confirmLabel: 'ลบเซฟ',
+                tone: 'danger',
+                onConfirm: () => {
+                  setConfirmModal(null);
+                  setSaves((prev) => prev.filter((s) => s.id !== slot.id));
+                  showToast(`ลบเซฟ "${slot.label}" แล้ว`, 'info');
+                },
+              })
+            }
+            onExportSession={handleExportSession}
+            onImportSessionFile={handleImportSession}
+            onExportFullBackup={handleExportFullBackup}
+            onImportFullBackupFile={handleImportFullBackup}
+            onRecoverCorruptedSaveFile={handleRecoverCorruptedSaveJson}
+          />
         )}
       </main>
 
@@ -6929,15 +5474,6 @@ export default function App() {
         onToggleSaveAsCopy={setSaveCustomizedAsCopy}
         onClose={() => setCustomizeDraft(null)}
         onSubmit={handleLaunchCustomizedWorld}
-      />
-
-      <AdultModeDrawer
-        open={showAdultDrawer}
-        matureMode={Boolean(session.matureMode)}
-        profile={session.adultProfile || DEFAULT_ADULT_PROFILE}
-        sfwFiltered={settings.contentFilter === 'sfw'}
-        onClose={() => setShowAdultDrawer(false)}
-        onUpdate={handleUpdateAdultProfile}
       />
 
       <EpisodeRecapModal

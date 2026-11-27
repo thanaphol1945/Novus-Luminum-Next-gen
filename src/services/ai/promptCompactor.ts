@@ -164,6 +164,24 @@ export function compactSessionWithRelevance(session: SessionState, userInput = '
         factStatus: kf.factStatus,
       })),
     })),
+    familyTree: session.familyTree
+      ? {
+          clanName: session.familyTree.clanName,
+          lineageRank: session.familyTree.lineageRank,
+          members: session.familyTree.nodes.slice(0, 10).map((n) => ({
+            name: n.name,
+            roleTitle: n.roleTitle,
+            generationTier: n.generationTier,
+            status: n.status,
+          })),
+          edges: session.familyTree.edges.slice(0, 12).map((e) => ({
+            fromId: e.fromId,
+            toId: e.toId,
+            relationType: e.relationType,
+            label: e.label,
+          })),
+        }
+      : null,
     messages: session.messages.slice(-10).map((m) => ({
       sender: m.sender,
       mode: m.mode,

@@ -18,6 +18,7 @@ import {
 } from 'lucide-react';
 import type {
   ConsequenceFlag,
+  EventBusLogEntry,
   StoryBranchRecord,
   WorldClockState,
   WorldEventCategory,
@@ -149,6 +150,7 @@ interface WorldEventsLedgerViewProps {
   ledger: WorldEventLedgerEntry[];
   consequenceFlags: ConsequenceFlag[];
   storyBranches: StoryBranchRecord[];
+  eventBusLogs?: EventBusLogEntry[];
   onTriggerWorldTick: (minutes: number) => void;
 }
 
@@ -156,6 +158,7 @@ export const WorldEventsLedgerView: React.FC<WorldEventsLedgerViewProps> = ({
   ledger,
   consequenceFlags,
   storyBranches,
+  eventBusLogs = [],
   onTriggerWorldTick,
 }) => {
   const [selectedCategory, setSelectedCategory] = useState<'all' | WorldEventCategory>('all');
@@ -322,6 +325,37 @@ export const WorldEventsLedgerView: React.FC<WorldEventsLedgerViewProps> = ({
           </div>
         </div>
       </div>
+
+      {eventBusLogs.length > 0 && (
+        <div className="rounded-2xl border border-cyan-500/25 bg-[#111521] p-4 space-y-2.5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h4 className="flex items-center gap-1.5 text-xs font-bold text-white">
+              <Sparkles className="h-3.5 w-3.5 text-cyan-400" />
+              บันทึก Event Bus เชื่อมโยงทุกระบบ ({eventBusLogs.length})
+            </h4>
+            <span className="text-[11px] text-slate-400">
+              ความสัมพันธ์ · ครอบครัว · เศรษฐกิจ · การเมือง · แผนที่ · เควส
+            </span>
+          </div>
+          <div className="grid gap-2 sm:grid-cols-2">
+            {eventBusLogs.slice(0, 8).map((entry) => (
+              <div
+                key={entry.id}
+                className="rounded-lg border border-white/10 bg-black/25 px-3 py-2 text-xs space-y-1"
+              >
+                <div className="flex items-center justify-between gap-2 text-[11px]">
+                  <span className="font-mono text-cyan-300">
+                    {entry.sourceSystem}
+                    {entry.cascades.length > 0 ? ` → ${entry.cascades.join(', ')}` : ''}
+                  </span>
+                  <span className="font-mono text-slate-500">Turn {entry.turn}</span>
+                </div>
+                <p className="text-slate-200 leading-relaxed">{entry.summary}</p>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
     </div>
   );
 };

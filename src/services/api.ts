@@ -63,7 +63,7 @@ export function isAbortError(err: unknown): boolean {
 }
 
 const DEFAULT_CLIENT_TIMEOUT_MS = 45000;
-const STREAM_CLIENT_TIMEOUT_MS = 70000;
+const STREAM_CLIENT_TIMEOUT_MS = 95000;
 
 function compactSessionForApi(session: SessionState, userInput = '') {
   return compactSessionWithRelevance(session, userInput);
@@ -343,11 +343,44 @@ function normalizeTurnResult(
       }
     : rawRpgDelta;
 
+  const coerceText = (val: unknown): string => {
+    if (typeof val === 'string') return val.trim();
+    if (typeof val === 'number' || typeof val === 'boolean') return String(val).trim();
+    if (val && typeof val === 'object') {
+      const obj = val as Record<string, unknown>;
+      const candidate =
+        obj.name ?? obj.title ?? obj.label ?? obj.summary ?? obj.text ?? obj.description;
+      if (typeof candidate === 'string' && candidate.trim()) return candidate.trim();
+    }
+    return '';
+  };
+  const coerceTextList = (arr: unknown): string[] | undefined => {
+    if (!Array.isArray(arr)) return undefined;
+    const out: string[] = [];
+    const seen = new Set<string>();
+    for (const entry of arr) {
+      const t = coerceText(entry);
+      if (t && !seen.has(t)) {
+        seen.add(t);
+        out.push(t);
+      }
+    }
+    return out;
+  };
+
   return {
     ...tr,
-    narration: String(tr.narration || '').trim(),
+    narration: coerceText(tr.narration),
     emotion: resolvedEmotion,
-    mood: String(tr.mood || session.mood || 'ตั้งใจ').trim(),
+    mood: coerceText(tr.mood) || session.mood || 'ตั้งใจ',
+    location: tr.location ? coerceText(tr.location) : tr.location,
+    objective: tr.objective ? coerceText(tr.objective) : tr.objective,
+    relationshipNote: tr.relationshipNote ? coerceText(tr.relationshipNote) : tr.relationshipNote,
+    newMemory: tr.newMemory ? coerceText(tr.newMemory) : tr.newMemory,
+    sfxCallout: tr.sfxCallout ? coerceText(tr.sfxCallout) : tr.sfxCallout,
+    regenerationSource: tr.regenerationSource ? coerceText(tr.regenerationSource) : null,
+    newItems: coerceTextList(tr.newItems),
+    removedItems: coerceTextList(tr.removedItems),
     tension: Math.max(0, Math.min(100, Math.round(toSafeNum(tr.tension, session.tension)))),
     affinityDelta: Math.max(-15, Math.min(15, Math.round(toSafeNum(tr.affinityDelta, 0)))),
     rpgDelta: safeRpgDelta,

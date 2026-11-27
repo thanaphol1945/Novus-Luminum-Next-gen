@@ -24,6 +24,7 @@ export type WorkspaceTab = 'history' | 'discover' | 'play' | 'settings';
 export type StoryTab =
   | 'stage'
   | 'character'
+  | 'relationships'
   | 'character_mode'
   | 'map'
   | 'economy_politics'
@@ -573,6 +574,81 @@ export interface CastMember {
   haremArchetype?: HeroineArchetypeId;
   jealousy?: number;
   haremJoinedTurn?: number;
+  familyRelationToPlayer?: FamilyRelationType | 'none';
+  clanAffiliation?: string;
+  compatibilityTraits?: string[];
+  giftPreferences?: string[];
+}
+
+export type FamilyRelationType =
+  | 'parent'
+  | 'child'
+  | 'sibling'
+  | 'spouse'
+  | 'partner'
+  | 'ancestor'
+  | 'adopted'
+  | 'blood_oath';
+
+export interface FamilyNode {
+  id: string;
+  name: string;
+  gender: GenderOption;
+  roleTitle: string;
+  generationTier: number; // -2 ancestor, -1 parent, 0 protagonist/peers, +1 child, +2 grandchild
+  status: 'alive' | 'missing' | 'deceased';
+  isProtagonist?: boolean;
+  linkedCastId?: string;
+  portraitUrl?: string;
+  clanName?: string;
+  traits?: string[];
+  bondStrength: number; // 0-100
+  notes?: string;
+}
+
+export interface FamilyEdge {
+  id: string;
+  fromId: string;
+  toId: string;
+  relationType: FamilyRelationType;
+  label: string;
+  formedAtTurn: number;
+}
+
+export interface FamilyTreeState {
+  clanName: string;
+  lineageRank: string;
+  nodes: FamilyNode[];
+  edges: FamilyEdge[];
+}
+
+export type StoryDomainEventType =
+  | 'relationship_changed'
+  | 'family_bond_added'
+  | 'economy_traded'
+  | 'economy_invested'
+  | 'politics_acted'
+  | 'politics_incident'
+  | 'map_traveled'
+  | 'quest_progressed';
+
+export interface StoryDomainEvent {
+  id: string;
+  type: StoryDomainEventType;
+  sourceSystem: 'relationships' | 'family' | 'economy' | 'politics' | 'map' | 'quests' | 'narrative';
+  turn: number;
+  summary: string;
+  payload: Record<string, unknown>;
+}
+
+export interface EventBusLogEntry {
+  id: string;
+  turn: number;
+  timestamp: string;
+  sourceSystem: StoryDomainEvent['sourceSystem'];
+  eventType: StoryDomainEventType;
+  summary: string;
+  cascades: string[];
 }
 
 export type WorldEventCategory =
@@ -956,6 +1032,8 @@ export interface TurnSnapshot {
   storyBranches?: StoryBranchRecord[];
   harem?: HaremState;
   activeSpotlightCastId?: string;
+  familyTree?: FamilyTreeState;
+  eventBusLogs?: EventBusLogEntry[];
   suggestedActions: SuggestedActionItem[];
 }
 
@@ -1020,6 +1098,8 @@ export interface SessionState {
   storyBranches?: StoryBranchRecord[];
   harem?: HaremState;
   activeSpotlightCastId?: string;
+  familyTree?: FamilyTreeState;
+  eventBusLogs?: EventBusLogEntry[];
   characterChats?: Record<string, CharacterChatMessage[]>;
 }
 
@@ -1265,8 +1345,29 @@ export interface TurnResult {
     romanticDelta?: number;
     jealousyDelta?: number;
     trustDelta?: number;
+    respectDelta?: number;
+    loyaltyDelta?: number;
+    suspicionDelta?: number;
     haremJoin?: boolean;
     note?: string;
+  }>;
+  familyUpdates?: Array<{
+    name: string;
+    gender?: GenderOption;
+    roleTitle?: string;
+    relationType: FamilyRelationType;
+    targetName?: string;
+    generationTier?: number;
+    clanName?: string;
+    status?: 'alive' | 'missing' | 'deceased';
+    notes?: string;
+  }>;
+  npcRelationUpdates?: Array<{
+    actorName: string;
+    targetName: string;
+    attitude?: 'ally' | 'friend' | 'neutral' | 'rival' | 'hostile' | 'respectful' | 'suspicious';
+    affinityDelta?: number;
+    summary?: string;
   }>;
   haremEvent?: {
     title: string;

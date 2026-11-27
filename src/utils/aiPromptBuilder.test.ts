@@ -191,3 +191,35 @@ test('buildTurnPromptContext forces PG-13 SFW filter over mature adultProfile wh
   assert.match(ctx.jsonSystemInstruction, /PG-13/);
   assert.doesNotMatch(ctx.jsonSystemInstruction, /Sensual\/Mature Romance/);
 });
+
+test('sanitizeServerTurnResult coerces object entries like {name, description, rarity} into plain strings', () => {
+  const clean = sanitizeServerTurnResult(
+    {
+      narration: 'พบหีบสมบัติโบราณ',
+      emotion: 'warm',
+      newItems: [
+        { name: 'เข็มทิศมิติต้องห้าม', description: 'ชี้ทางสู่รอยแยกมิติ', rarity: 'Rare' },
+        'น้ำยาฟื้นฟูระดับกลาง',
+      ],
+      removedItems: [{ name: 'คบเพลิงเก่า', description: 'มอดดับแล้ว', rarity: 'Common' }],
+      newMemory: { summary: 'ค้นพบเข็มทิศมิติในซากโบราณสถาน' },
+      newCharacters: [
+        {
+          name: 'ไลลา',
+          role: 'นักล่าสมบัติ',
+          appearance: 'ผมสั้นสีทองแดง',
+          mood: 'ตื่นเต้น',
+          personalityTraits: [{ name: 'ช่างสังเกต', rarity: 'Common' }, 'ใจถึง'],
+        },
+      ],
+    },
+    'GEMINI · TEST',
+  );
+
+  assert.deepEqual(clean.newItems, ['เข็มทิศมิติต้องห้าม', 'น้ำยาฟื้นฟูระดับกลาง']);
+  assert.deepEqual(clean.removedItems, ['คบเพลิงเก่า']);
+  assert.equal(clean.newMemory, 'ค้นพบเข็มทิศมิติในซากโบราณสถาน');
+  const chars = clean.newCharacters as Array<{ personalityTraits: string[] }>;
+  assert.deepEqual(chars[0].personalityTraits, ['ช่างสังเกต', 'ใจถึง']);
+});
+

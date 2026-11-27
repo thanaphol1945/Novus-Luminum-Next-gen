@@ -39,6 +39,7 @@ import {
   normalizeQuestEntry,
   normalizeStatMastery,
 } from './dynamicRpgEngine';
+import { buildInitialFamilyTree } from './relationships/familyTreeEngine';
 import type {
   CastMember,
   DynamicOpeningResult,
@@ -523,6 +524,17 @@ export function createSnapshot(session: SessionState, messageIndex: number): Tur
     worldEventLedger: (session.worldEventLedger || []).map((e) => ({ ...e })),
     consequenceFlags: (session.consequenceFlags || []).map((f) => ({ ...f })),
     storyBranches: (session.storyBranches || []).map((b) => ({ ...b })),
+    familyTree: session.familyTree
+      ? {
+          ...session.familyTree,
+          nodes: session.familyTree.nodes.map((n) => ({ ...n, traits: [...(n.traits || [])] })),
+          edges: session.familyTree.edges.map((e) => ({ ...e })),
+        }
+      : undefined,
+    eventBusLogs: (session.eventBusLogs || []).map((log) => ({
+      ...log,
+      cascades: [...(log.cascades || [])],
+    })),
     suggestedActions: Array.isArray(session.suggestedActions)
       ? session.suggestedActions.map((s) => ({ ...s }))
       : [],
@@ -834,6 +846,8 @@ export function createInitialSession(world: WorldConfig): SessionState {
     economy,
     politics,
     worldClock: initialClock,
+    familyTree: buildInitialFamilyTree(normalizedWorld, initialCast, 1),
+    eventBusLogs: [],
     worldEventLedger: [
       {
         id: `wevt-init-${Date.now()}`,
