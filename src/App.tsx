@@ -44,20 +44,20 @@ import {
   VolumeX,
   X,
 } from 'lucide-react';
-import {
-  AchievementsPanel,
-  AchievementUnlockModal,
-  GlobalAchievementsModal,
-} from './components/AchievementsPanel';
+import { AchievementsPanel, AchievementUnlockModal, GlobalAchievementsModal } from './components/AchievementsPanel';
 import { AnimePortrait } from './components/AnimePortrait';
+import { CharacterModeView } from './components/CharacterModeView';
+import { ConfirmActionModal } from './components/ConfirmActionModal';
 import { DiscoverView } from './components/DiscoverView';
 import { EconomyPoliticsPanel } from './components/EconomyPoliticsPanel';
 import { EpisodeRecapModal } from './components/EpisodeRecapModal';
 import { LightNovelView } from './components/LightNovelView';
 import { MangaStage } from './components/MangaStage';
 import { PlayHistoryView } from './components/PlayHistoryView';
+import { PortraitAnimationSettingsSection } from './components/portrait/PortraitAnimationSettingsSection';
 import { SystemFusionPanel } from './components/SystemFusionPanel';
 import { VisualNovelStage } from './components/VisualNovelStage';
+import { WorldClockBar, WorldEventsLedgerView } from './components/WorldClockAndLedgerBar';
 import { WorldMapAtlas } from './components/WorldMapAtlas';
 import { WorldCreatorModal, WorldCustomizerModal } from './components/WorldModals';
 import {
@@ -68,8 +68,10 @@ import {
 } from './data/presets';
 import {
   ApiError,
+  aiRequestManager,
   fetchHealth,
   isAbortError,
+  requestAiCharacterChat,
   requestAiDynamicOpening,
   requestAiEpisodeRecap,
   requestAiMapScout,
@@ -78,7 +80,28 @@ import {
   requestAiSceneCg,
   requestAiSuggestions,
   requestAiTurnStream,
+  resetAiCooldown,
 } from './services/api';
+import {
+  resolveNormalizedFreeMode,
+  type AiRuntimeSnapshot,
+} from './services/ai/requestManager';
+import {
+  FREE_MODEL_CATALOG,
+  FREE_PROVIDER_ORDER,
+  FREE_PROVIDER_SPECS,
+  getFreeModelSpec,
+  resolveFreeAiMode,
+  resolveFreeModel,
+} from './utils/aiProviders';
+import {
+  createFullBackupPayload,
+  idbGetItem,
+  idbSetItem,
+  recoverCorruptedSaveJson,
+  stripSensitiveFields,
+  validateImportedBackup,
+} from './services/storage/storageManager';
 import type {
   AchievementEntry,
   AffinityLogEntry,
@@ -162,6 +185,7 @@ import {
   safeWriteLocalStorage,
   toFiniteNumber,
 } from './utils/saveCompatibility';
+import { normalizePortraitAnimationSettings } from './utils/portraitAnimation/manifestRegistry';
 import {
   computeAutoNodeCoordinates,
   createInitialSession,
@@ -176,6 +200,21 @@ import {
   resolveSceneBackdrop,
   syncMapWithTurnLocation,
 } from './utils/storyEngine';
+import {
+  applyCharacterModeInteraction,
+  generateOfflineCharacterReply,
+} from './utils/characterModeEngine';
+import { recordWitnessedEvent } from './utils/characterMemory/memoryEngine';
+import {
+  propagatePoliticalIncident,
+  recordStoryBranch,
+  setConsequenceFlag,
+  type PoliticalIncidentKind,
+} from './utils/consequenceEngine/consequenceEngine';
+import { enrichCastMember } from './utils/npcSimulation/npcEngine';
+import { createInitialWorldClock, formatWorldClockThai } from './utils/worldClock/worldClock';
+import { recordWorldEvent } from './utils/worldEvents/worldEventsEngine';
+import { runWorldTick } from './utils/worldTick/worldTick';
 import {
   VOICE_TONE_OPTIONS,
   computeTtsProsody,
@@ -242,23 +281,31 @@ function renderFormattedStoryText(text: string) {
 export default function App() {
   const [settings, setSettings] = useState<AppSettings>(() => {
     const saved = readStorage<Partial<AppSettings>>(STORAGE_KEYS.SETTINGS, {});
-    const validModel: AppSettings['geminiModel'] =
-      saved.geminiModel === 'gemini-3.1-flash-lite' ? 'gemini-3.1-flash-lite' : 'gemini-4-hydrogen';
+    const validModel: AppSettings['geminiModel'] = resolveFreeModel(saved.geminiModel);
+    const rawFreeMode = saved.freeAiMode as string | undefined;
     const validFreeMode: AppSettings['freeAiMode'] =
-      saved.freeAiMode === 'gemini' || saved.freeAiMode === 'community' ? saved.freeAiMode : 'hybrid';
+      saved.aiEnabled === false && !rawFreeMode ? 'offline' : resolveFreeAiMode(rawFreeMode);
     const validThinkingDepth: AppSettings['aiThinkingDepth'] =
       saved.aiThinkingDepth === 'fast' || saved.aiThinkingDepth === 'deep'
         ? saved.aiThinkingDepth
         : 'balanced';
     const validThemeMode: AppSettings['themeMode'] =
       saved.themeMode === 'emerald' || saved.themeMode === 'gold' ? saved.themeMode : 'luminum';
+    const normalizedPortraitAnimation = normalizePortraitAnimationSettings(
+      saved.portraitAnimation,
+      saved.animationsEnabled,
+    );
     return {
       ...DEFAULT_SETTINGS,
       ...saved,
+      aiEnabled: validFreeMode !== 'offline' && saved.aiEnabled !== false,
       geminiModel: validModel,
       freeAiMode: validFreeMode,
       aiThinkingDepth: validThinkingDepth,
       themeMode: validThemeMode,
+      animationsEnabled:
+        saved.animationsEnabled !== false && normalizedPortraitAnimation.enabled,
+      portraitAnimation: normalizedPortraitAnimation,
     };
   });
   const [customWorlds, setCustomWorlds] = useState<WorldConfig[]>(() => {
@@ -311,8 +358,18 @@ export default function App() {
   );
 
   const [aiServerConfigured, setAiServerConfigured] = useState<boolean | null>(null);
+  const [aiRuntime, setAiRuntime] = useState<AiRuntimeSnapshot>(() => aiRequestManager.getSnapshot());
   const [activeTab, setActiveTab] = useState<WorkspaceTab>('play');
   const [storyTab, setStoryTab] = useState<StoryTab>('stage');
+  const [selectedCharModeId, setSelectedCharModeId] = useState<string | null>(null);
+  const [isSendingCharChat, setIsSendingCharChat] = useState(false);
+  const [confirmModal, setConfirmModal] = useState<{
+    title: string;
+    description: string;
+    confirmLabel?: string;
+    tone?: 'danger' | 'warning';
+    onConfirm: () => void;
+  } | null>(null);
   const [questCategoryFilter, setQuestCategoryFilter] = useState<'all' | QuestCategory>('all');
   const [affinityFilterCharId, setAffinityFilterCharId] = useState<string>('all');
   const [pendingAchievementModal, setPendingAchievementModal] = useState<AchievementEntry | null>(
@@ -383,6 +440,9 @@ export default function App() {
   const paintVariantRef = useRef<Record<string, number>>({});
   const storyEndRef = useRef<HTMLDivElement>(null);
   const importFileRef = useRef<HTMLInputElement>(null);
+  const importBackupRef = useRef<HTMLInputElement>(null);
+  const rescueSaveRef = useRef<HTMLInputElement>(null);
+  const idbHydratedRef = useRef(false);
 
   const showToast = (message: string, type: 'success' | 'error' | 'info' = 'info') => {
     setToast({ message, type });
@@ -438,10 +498,49 @@ export default function App() {
   };
 
   useEffect(() => {
+    const unsubscribe = aiRequestManager.subscribe((snap) => setAiRuntime(snap));
     fetchHealth()
       .then((res) => setAiServerConfigured(res.aiConfigured))
       .catch(() => setAiServerConfigured(false));
+
+    let cancelled = false;
+    (async () => {
+      try {
+        const [idbSession, idbSaves, idbHistory, idbWorlds] = await Promise.all([
+          idbGetItem<SessionState>(STORAGE_KEYS.SESSION),
+          idbGetItem<SaveSlot[]>(STORAGE_KEYS.SAVES),
+          idbGetItem<PlayHistoryItem[]>(STORAGE_KEYS.HISTORY),
+          idbGetItem<WorldConfig[]>(STORAGE_KEYS.CUSTOM_WORLDS),
+        ]);
+        if (cancelled) return;
+        if (idbSession && idbSession.world && Array.isArray(idbSession.messages)) {
+          setSession((prev) =>
+            (idbSession.turn || 0) >= (prev.turn || 0) && prev.turn <= 1
+              ? normalizeSession(idbSession)
+              : prev,
+          );
+        }
+        if (Array.isArray(idbSaves) && idbSaves.length > 0) {
+          setSaves((prev) => (prev.length === 0 ? normalizeSaveSlots(idbSaves) : prev));
+        }
+        if (Array.isArray(idbHistory) && idbHistory.length > 0) {
+          setPlayHistory((prev) =>
+            prev.length === 0 ? normalizePlayHistoryList(idbHistory) : prev,
+          );
+        }
+        if (Array.isArray(idbWorlds) && idbWorlds.length > 0) {
+          setCustomWorlds((prev) =>
+            prev.length === 0 ? idbWorlds.map((w) => normalizeWorldConfig(w)) : prev,
+          );
+        }
+      } finally {
+        idbHydratedRef.current = true;
+      }
+    })();
+
     return () => {
+      cancelled = true;
+      unsubscribe();
       activeAbortRef.current?.abort(new DOMException('Unmounted', 'AbortError'));
     };
   }, []);
@@ -463,6 +562,7 @@ export default function App() {
     try {
       localStorage.setItem(STORAGE_KEYS.SETTINGS, JSON.stringify(settings));
     } catch {}
+    document.documentElement.dataset.animations = settings.animationsEnabled ? 'on' : 'off';
   }, [settings]);
 
   useEffect(() => {
@@ -490,12 +590,14 @@ export default function App() {
 
   useEffect(() => {
     safeWriteLocalStorage(STORAGE_KEYS.CUSTOM_WORLDS, customWorlds);
+    if (idbHydratedRef.current) void idbSetItem(STORAGE_KEYS.CUSTOM_WORLDS, customWorlds);
   }, [customWorlds]);
 
   useEffect(() => {
     const res = safeWriteLocalStorage(STORAGE_KEYS.SAVES, saves);
+    if (idbHydratedRef.current) void idbSetItem(STORAGE_KEYS.SAVES, saves);
     if (!res.ok && res.quotaExceeded) {
-      showToast('พื้นที่จัดเก็บเบราว์เซอร์ใกล้เต็ม กรุณาส่งออกไฟล์ JSON หรือลบประวัติ/เซฟเก่า', 'error');
+      showToast('เซฟถูกเก็บลง IndexedDB แล้ว แนะนำส่งออก Full Backup JSON สำรองไว้ด้วย', 'info');
     }
   }, [saves]);
 
@@ -505,15 +607,13 @@ export default function App() {
 
   useEffect(() => {
     const primary = safeWriteLocalStorage(STORAGE_KEYS.SESSION, session);
+    if (idbHydratedRef.current) void idbSetItem(STORAGE_KEYS.SESSION, session);
     if (!primary.ok && primary.quotaExceeded) {
       const compactSession: SessionState = {
         ...session,
         turnSnapshots: pruneSnapshotsForStorage(session.turnSnapshots, 8, 1),
       };
-      const fallback = safeWriteLocalStorage(STORAGE_KEYS.SESSION, compactSession);
-      if (!fallback.ok && fallback.quotaExceeded) {
-        showToast('พื้นที่เซฟอัตโนมัติในเบราว์เซอร์เต็ม แนะนำให้กดส่งออกไฟล์ JSON สำรองไว้', 'error');
-      }
+      safeWriteLocalStorage(STORAGE_KEYS.SESSION, compactSession);
     }
   }, [session]);
 
@@ -531,6 +631,7 @@ export default function App() {
 
   useEffect(() => {
     persistHistorySafely(STORAGE_KEYS.HISTORY, playHistory);
+    if (idbHydratedRef.current) void idbSetItem(STORAGE_KEYS.HISTORY, playHistory);
   }, [playHistory]);
 
   useEffect(() => {
@@ -740,11 +841,20 @@ export default function App() {
     setIsGeneratingOpening(true);
 
     try {
-      const opening = settings.aiEnabled
-        ? await requestAiDynamicOpening(world, settings, prevSnippet, controller.signal)
-        : generateLocalDynamicOpening(world);
+      const freeMode = resolveNormalizedFreeMode(settings);
+      const openingRes = await aiRequestManager.execute({
+        mode: freeMode,
+        aiEnabled: settings.aiEnabled && freeMode !== 'offline',
+        signal: controller.signal,
+        remoteCall: () => requestAiDynamicOpening(world, settings, prevSnippet, controller.signal),
+        offlineFallback: () => generateLocalDynamicOpening(world),
+      });
+      const opening = openingRes.data;
 
       if (controller.signal.aborted) return;
+      if (openingRes.fallbackReason && freeMode !== 'offline' && settings.aiEnabled) {
+        showToast(openingRes.fallbackReason, 'info');
+      }
 
       const newOpeningMsg: StoryMessage = {
         id: `narrator-init-${Date.now()}`,
@@ -1411,11 +1521,97 @@ export default function App() {
       }
     }
 
-    return {
+    const preTickSession: SessionState = {
       ...preAchSession,
       rpg: nextRpg,
       economy: finalEconomy,
       achievements: [...(base.achievements || []), ...achEval.unlocked],
+    };
+
+    // Living World 10-step WorldTick progression
+    const minutesToAdvance =
+      typeof result.worldTimeAdvanceMinutes === 'number' && result.worldTimeAdvanceMinutes > 0
+        ? result.worldTimeAdvanceMinutes
+        : userMessage.mode === 'ooc'
+          ? 5
+          : 25;
+    const { nextSession: tickedSession } = runWorldTick(preTickSession, minutesToAdvance, {
+      reason: 'player_turn',
+    });
+
+    const activeClock = tickedSession.worldClock || createInitialWorldClock(tickedSession.world);
+    const worldTimeLabel = formatWorldClockThai(activeClock);
+    const activeLocShort = nextLocation.split('—')[0].trim();
+
+    // Witness-gated character memory propagation
+    const presentWitnesses = tickedSession.cast
+      .filter((c) => c.currentLocationNodeId === tickedSession.map.currentNodeId || c.isPrimary)
+      .map((c) => c.name);
+    const witnessRes = recordWitnessedEvent(tickedSession.cast, {
+      summary: result.newMemory || result.narration.slice(0, 100),
+      factText: result.newMemory || undefined,
+      witnessNames: [tickedSession.world.protagonist.name, ...presentWitnesses],
+      locationNodeId: tickedSession.map.currentNodeId,
+      locationLabel: activeLocShort,
+      worldTime: worldTimeLabel,
+      turn: nextTurn,
+      importance: 6,
+      emotionalImpact: affinityDelta >= 3 ? 4 : affinityDelta <= -3 ? -4 : 1,
+    });
+
+    // Consequence flags & world event triggers from turn result
+    let nextFlags = tickedSession.consequenceFlags || [];
+    let nextBranches = tickedSession.storyBranches || [];
+    if (Array.isArray(result.consequenceUpdates) && result.consequenceUpdates.length > 0) {
+      for (const cu of result.consequenceUpdates) {
+        nextFlags = setConsequenceFlag(nextFlags, {
+          key: cu.key,
+          label: cu.label,
+          value: cu.value,
+          originTurn: nextTurn,
+          originEvent: result.newMemory || cu.label,
+          category: cu.category || 'story',
+        });
+      }
+      nextBranches = recordStoryBranch(nextBranches, {
+        turn: nextTurn,
+        choiceSummary: result.consequenceUpdates.map((c) => c.label).join(' · '),
+        consequences: result.consequenceUpdates.map((c) => `${c.label}: ${String(c.value)}`),
+        category: 'player_choice',
+      });
+    } else if (userMessage.mode === 'ic' && (Math.abs(affinityDelta) >= 4 || result.mapNode || result.newLore)) {
+      nextBranches = recordStoryBranch(nextBranches, {
+        turn: nextTurn,
+        choiceSummary: userMessage.text.replace(/\*/g, '').slice(0, 80),
+        consequences: [result.newMemory || `ส่งผลต่อบรรยากาศ ณ ${activeLocShort}`],
+        category: 'player_choice',
+      });
+    }
+
+    let nextLedger = tickedSession.worldEventLedger || [];
+    if (result.worldEventTriggered?.title) {
+      nextLedger = recordWorldEvent(nextLedger, {
+        id: `wevt-turn-${nextTurn}-${Date.now()}`,
+        title: result.worldEventTriggered.title,
+        summary: result.worldEventTriggered.summary,
+        category: result.worldEventTriggered.category,
+        severity: result.worldEventTriggered.severity || 'moderate',
+        turn: nextTurn,
+        worldTime: worldTimeLabel,
+        location: activeLocShort,
+        involvedFactions: [],
+        involvedCharacters: presentWitnesses,
+        consequences: result.worldEventTriggered.consequences || [],
+        isRumor: false,
+      });
+    }
+
+    return {
+      ...tickedSession,
+      cast: witnessRes.nextCast,
+      consequenceFlags: nextFlags,
+      storyBranches: nextBranches,
+      worldEventLedger: nextLedger,
     };
   };
 
@@ -1442,35 +1638,56 @@ export default function App() {
     const controller = new AbortController();
     activeAbortRef.current = controller;
 
+    const freeMode = resolveNormalizedFreeMode(settings);
+    const useRemote = settings.aiEnabled && freeMode !== 'offline';
+
+    const activeModelSpec = getFreeModelSpec(settings.geminiModel);
+    const activeProviderLabel = FREE_PROVIDER_SPECS[activeModelSpec.provider].shortName;
+
     setStreamingText('');
-    setStreamStatusLabel(settings.aiEnabled ? 'กำลังเชื่อมต่อ AI...' : 'กำลังสร้างเหตุการณ์...');
+    setStreamStatusLabel(
+      useRemote
+        ? `กำลังเชื่อมต่อ ${activeProviderLabel} Free Tier...`
+        : 'กำลังจำลองเรื่องราว (Offline)...',
+    );
     setIsGenerating(true);
 
     try {
-      const result = settings.aiEnabled
-        ? await requestAiTurnStream(baseSession, cleanText, mode, settings, rerollPrevious, {
+      const turnExec = await aiRequestManager.execute({
+        mode: freeMode,
+        aiEnabled: useRemote,
+        signal: controller.signal,
+        remoteCall: () =>
+          requestAiTurnStream(baseSession, cleanText, mode, settings, rerollPrevious, {
             signal: controller.signal,
-            onStatus: ({ stage }) => {
+            onStatus: ({ stage, label }) => {
+              const targetName = label || activeProviderLabel;
               if (stage === 'fallback') {
-                setStreamStatusLabel('สลับไปใช้ AI สำรองอัตโนมัติ...');
+                setStreamStatusLabel(`สลับไปใช้โมเดลสำรองฟรี (${targetName})...`);
               } else if (stage === 'streaming') {
-                setStreamStatusLabel('กำลังเขียนเนื้อเรื่อง...');
+                setStreamStatusLabel(`กำลังเขียนเนื้อเรื่อง (${targetName})...`);
               } else {
-                setStreamStatusLabel('กำลังเชื่อมต่อ AI...');
+                setStreamStatusLabel(`กำลังเชื่อมต่อ ${targetName} Free Tier...`);
               }
             },
             onChunk: (accumulated) => {
               setStreamingText(accumulated);
             },
-          })
-        : generateLocalTurn(baseSession, cleanText, mode, {
+          }),
+        offlineFallback: () =>
+          generateLocalTurn(baseSession, cleanText, mode, {
             dungeonMindEnabled: settings.dungeonMindEnabled,
-          });
+          }),
+      });
+      const result = turnExec.data;
 
       if (controller.signal.aborted) return false;
+      if (turnExec.fallbackReason && useRemote) {
+        showToast(turnExec.fallbackReason, 'info');
+      }
 
       const updated = applyTurnResult(baseSession, playerMsg, result, nextTurn);
-      if (settings.aiEnabled) {
+      if (turnExec.source === 'gemini') {
         const committedNarrator = updated.messages[updated.messages.length - 1];
         if (committedNarrator) {
           setLastStreamedMsgId(committedNarrator.id);
@@ -1501,29 +1718,31 @@ export default function App() {
             );
           };
 
-          if (settings.aiEnabled) {
-            requestAiMemorySummary(updated, settings)
-              .then((aiSummary) => {
-                if (aiSummary && aiSummary.trim()) commitAutoAnchor(aiSummary.trim());
-              })
-              .catch(() => {
-                const local = buildLocalMemoryAnchor(
+          aiRequestManager
+            .execute({
+              mode: freeMode,
+              aiEnabled: useRemote,
+              remoteCall: () => requestAiMemorySummary(updated, settings),
+              offlineFallback: () =>
+                buildLocalMemoryAnchor(
                   updated.memories,
                   updated.arcNumber,
                   updated.episodeNumber,
                   nextTurn,
-                );
-                commitAutoAnchor(local.summary);
-              });
-          } else {
-            const local = buildLocalMemoryAnchor(
-              updated.memories,
-              updated.arcNumber,
-              updated.episodeNumber,
-              nextTurn,
-            );
-            commitAutoAnchor(local.summary);
-          }
+                ).summary,
+            })
+            .then((res) => {
+              if (res.data && res.data.trim()) commitAutoAnchor(res.data.trim());
+            })
+            .catch(() => {
+              const local = buildLocalMemoryAnchor(
+                updated.memories,
+                updated.arcNumber,
+                updated.episodeNumber,
+                nextTurn,
+              );
+              commitAutoAnchor(local.summary);
+            });
         }
       }
 
@@ -1887,12 +2106,17 @@ export default function App() {
     setStreamStatusLabel('กำลังสรุปจบตอน...');
     setIsGeneratingRecap(true);
     try {
-      const recap = settings.aiEnabled
-        ? await requestAiEpisodeRecap(session, settings, controller.signal)
-        : generateLocalEpisodeRecap(session);
+      const freeMode = resolveNormalizedFreeMode(settings);
+      const res = await aiRequestManager.execute({
+        mode: freeMode,
+        aiEnabled: settings.aiEnabled && freeMode !== 'offline',
+        signal: controller.signal,
+        remoteCall: () => requestAiEpisodeRecap(session, settings, controller.signal),
+        offlineFallback: () => generateLocalEpisodeRecap(session),
+      });
       if (controller.signal.aborted) return;
       clearAiError();
-      setActiveRecap(recap);
+      setActiveRecap(res.data);
     } catch (err) {
       if (isAbortError(err) || controller.signal.aborted) return;
       reportAiError(err, 'ไม่สามารถสร้างสรุปตอนได้', () => {
@@ -1945,83 +2169,86 @@ export default function App() {
     showToast(`เข้าสู่ ARC ${nextArc} · Episode ${nextEpisode} แล้ว (+10 Mana · +1 Arcane)`, 'success');
   };
 
+  const buildLocalSuggestedActions = () => {
+    const comp = session.cast[0];
+    const primarySkill = session.rpg.skills[0];
+    const locShort = session.location.split('—')[0].trim();
+    return comp
+      ? [
+          buildEmotionalSuggestion(
+            `*หันไปปรึกษากับ ${comp.name} อย่างเปิดอก* "เรามาเปลี่ยนแผนตอนนี้กันเถอะ"`,
+            'warm',
+            '🌿',
+            'อ่อนโยน · ร่วมมือ',
+            'cha',
+            undefined,
+            0,
+          ),
+          buildEmotionalSuggestion(
+            `*ยิ้มมุมปากแล้วตรวจสอบร่องรอยลับรอบ ${locShort}*`,
+            'smirk',
+            '😏',
+            'เจ้าเล่ห์ · สืบสวน',
+            'int',
+            undefined,
+            1,
+          ),
+          buildEmotionalSuggestion(
+            `*ใช้สกิล "${primarySkill?.name || 'วิเคราะห์สถานการณ์'}" ประเมินจุดอ่อนตรงหน้า*`,
+            'action',
+            '🔥',
+            'ดุดัน · ใช้สกิล',
+            'str',
+            primarySkill?.id,
+            2,
+          ),
+        ]
+      : [
+          buildEmotionalSuggestion(
+            `*สำรวจเส้นทางลับและจุดซ่อนเร้นรอบ ${locShort}*`,
+            'mystery',
+            '🔍',
+            'สุขุม · วิเคราะห์',
+            'int',
+            undefined,
+            0,
+          ),
+          buildEmotionalSuggestion(
+            '*ชะลอจังหวะแล้วสังเกตการณ์ความเคลื่อนไหวรอบด้านอย่างรอบคอบ*',
+            'neutral',
+            '🧭',
+            'รอบคอบ · เชิงรุก',
+            'agi',
+            undefined,
+            1,
+          ),
+          buildEmotionalSuggestion(
+            `*ใช้สกิล "${primarySkill?.name || 'วิเคราะห์สถานการณ์'}" ปลดปล่อยศักยภาพเต็มกำลัง*`,
+            'action',
+            '🔥',
+            'ดุดัน · พร้อมปะทะ',
+            'str',
+            primarySkill?.id,
+            2,
+          ),
+        ];
+  };
+
   const handleRefreshSuggestions = async () => {
     if (isRefreshingSug || isGenerating || isGeneratingOpening) return;
     setIsRefreshingSug(true);
     try {
-      if (settings.aiEnabled) {
-        const list = await requestAiSuggestions(session, settings);
-        if (Array.isArray(list) && list.length > 0) {
-          setSession((prev) => ({
-            ...prev,
-            suggestedActions: normalizeSuggestedActions(list, prev.rpg.skills),
-          }));
-        }
-      } else {
-        const comp = session.cast[0];
-        const primarySkill = session.rpg.skills[0];
-        const locShort = session.location.split('—')[0].trim();
+      const freeMode = resolveNormalizedFreeMode(settings);
+      const res = await aiRequestManager.execute({
+        mode: freeMode,
+        aiEnabled: settings.aiEnabled && freeMode !== 'offline',
+        remoteCall: () => requestAiSuggestions(session, settings),
+        offlineFallback: () => buildLocalSuggestedActions(),
+      });
+      if (Array.isArray(res.data) && res.data.length > 0) {
         setSession((prev) => ({
           ...prev,
-          suggestedActions: comp
-            ? [
-                buildEmotionalSuggestion(
-                  `*หันไปปรึกษากับ ${comp.name} อย่างเปิดอก* "เรามาเปลี่ยนแผนตอนนี้กันเถอะ"`,
-                  'warm',
-                  '🌿',
-                  'อ่อนโยน · ร่วมมือ',
-                  'cha',
-                  undefined,
-                  0,
-                ),
-                buildEmotionalSuggestion(
-                  `*ยิ้มมุมปากแล้วตรวจสอบร่องรอยลับรอบ ${locShort}*`,
-                  'smirk',
-                  '😏',
-                  'เจ้าเล่ห์ · สืบสวน',
-                  'int',
-                  undefined,
-                  1,
-                ),
-                buildEmotionalSuggestion(
-                  `*ใช้สกิล "${primarySkill?.name || 'วิเคราะห์สถานการณ์'}" ประเมินจุดอ่อนตรงหน้า*`,
-                  'action',
-                  '🔥',
-                  'ดุดัน · ใช้สกิล',
-                  'str',
-                  primarySkill?.id,
-                  2,
-                ),
-              ]
-            : [
-                buildEmotionalSuggestion(
-                  `*สำรวจเส้นทางลับและจุดซ่อนเร้นรอบ ${locShort}*`,
-                  'mystery',
-                  '🔍',
-                  'สุขุม · วิเคราะห์',
-                  'int',
-                  undefined,
-                  0,
-                ),
-                buildEmotionalSuggestion(
-                  '*ชะลอจังหวะแล้วสังเกตการณ์ความเคลื่อนไหวรอบด้านอย่างรอบคอบ*',
-                  'neutral',
-                  '🧭',
-                  'รอบคอบ · เชิงรุก',
-                  'agi',
-                  undefined,
-                  1,
-                ),
-                buildEmotionalSuggestion(
-                  `*ใช้สกิล "${primarySkill?.name || 'วิเคราะห์สถานการณ์'}" ปลดปล่อยศักยภาพเต็มกำลัง*`,
-                  'action',
-                  '🔥',
-                  'ดุดัน · พร้อมปะทะ',
-                  'str',
-                  primarySkill?.id,
-                  2,
-                ),
-              ],
+          suggestedActions: normalizeSuggestedActions(res.data, prev.rpg.skills),
         }));
       }
       clearAiError();
@@ -2036,9 +2263,25 @@ export default function App() {
 
   const handleResetWorld = () => {
     if (isGenerating || isGeneratingOpening || isGeneratingRecap) return;
-    const prevSnippet = session.messages[0]?.text || '';
-    showToast(`กำลังสุ่มฉากเปิดเรื่องใหม่ใน "${session.world.title}"...`, 'info');
-    startWorldWithDynamicOpening(session.world, { prevSnippet });
+    const executeReset = () => {
+      const prevSnippet = session.messages[0]?.text || '';
+      showToast(`กำลังสุ่มฉากเปิดเรื่องใหม่ใน "${session.world.title}"...`, 'info');
+      startWorldWithDynamicOpening(session.world, { prevSnippet });
+    };
+    if (session.messages.some((m) => m.sender === 'player')) {
+      setConfirmModal({
+        title: 'เริ่มเรื่องใหม่และสุ่มฉากเปิด?',
+        description: `การดำเนินการนี้จะรีเซ็ตความคืบหน้าปัจจุบันใน "${session.world.title}" (คุณสามารถบันทึก Slot หรือ Export JSON ไว้ก่อนได้)`,
+        confirmLabel: 'เริ่มรอบใหม่',
+        tone: 'warning',
+        onConfirm: () => {
+          setConfirmModal(null);
+          executeReset();
+        },
+      });
+      return;
+    }
+    executeReset();
   };
 
   const handleSaveSlot = (e: React.FormEvent) => {
@@ -2058,14 +2301,15 @@ export default function App() {
   };
 
   const handleExportSession = () => {
-    const blob = new Blob([JSON.stringify(session, null, 2)], { type: 'application/json' });
+    const sanitized = stripSensitiveFields(session);
+    const blob = new Blob([JSON.stringify(sanitized, null, 2)], { type: 'application/json' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
     a.download = `novus-luminum-${session.world.id}-ep${session.episodeNumber}.json`;
     a.click();
     URL.revokeObjectURL(url);
-    showToast('ดาวน์โหลดไฟล์เซฟ JSON แล้ว', 'success');
+    showToast('ดาวน์โหลดไฟล์เซฟ JSON (คัดกรองคีย์ลับแล้ว) เรียบร้อย', 'success');
   };
 
   const handleImportSession = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -2329,6 +2573,25 @@ export default function App() {
     showToast(res.message, 'success');
   };
 
+  const handleTriggerPoliticalIncident = (
+    kind: 'assassination' | 'treaty' | 'scandal',
+    targetFactionId?: string,
+  ) => {
+    const res = propagatePoliticalIncident(session, {
+      kind: kind as PoliticalIncidentKind,
+      targetFactionId,
+      clock: session.worldClock || createInitialWorldClock(session.world),
+    });
+    soundEngine.playMilestone(settings.sfxEnabled);
+    setSession(
+      applyMilestoneAchievements({
+        ...res.nextSession,
+        lastPlayedAt: new Date().toISOString(),
+      }),
+    );
+    showToast(res.ledgerEntry.title, kind === 'treaty' ? 'success' : 'info');
+  };
+
   const handleResumeHistory = (item: PlayHistoryItem) => {
     stopSpeech();
     setEditingFeedMsgId(null);
@@ -2360,8 +2623,17 @@ export default function App() {
   };
 
   const handleDeleteHistory = (sessionId: string) => {
-    setPlayHistory((prev) => prev.filter((item) => item.sessionId !== sessionId));
-    showToast('ลบรายการประวัติการเล่นแล้ว', 'info');
+    setConfirmModal({
+      title: 'ลบรายการประวัติการเล่นนี้?',
+      description: 'ประวัติไทม์ไลน์นี้จะถูกลบออกจากคลังประวัติการเล่นถาวร',
+      confirmLabel: 'ลบประวัติ',
+      tone: 'danger',
+      onConfirm: () => {
+        setConfirmModal(null);
+        setPlayHistory((prev) => prev.filter((item) => item.sessionId !== sessionId));
+        showToast('ลบรายการประวัติการเล่นแล้ว', 'info');
+      },
+    });
   };
 
   const handleDiscardItem = (index: number) => {
@@ -2430,15 +2702,8 @@ export default function App() {
     paintVariantRef.current[charKey] = nextVariant;
 
     try {
-      const aiRasterUrl = settings.aiEnabled
-        ? await requestAiPortrait(
-            { ...target, genre: session.world.genre, matureMode: Boolean(session.matureMode) },
-            settings,
-          )
-        : null;
-
-      const resolvedImageUrl =
-        aiRasterUrl ||
+      const freeMode = resolveNormalizedFreeMode(settings);
+      const localPortrait = () =>
         resolveCharacterAnimePortrait({
           name: target.name,
           gender: target.gender,
@@ -2448,14 +2713,26 @@ export default function App() {
           genre: session.world.genre,
           variantOffset: nextVariant,
         });
+      const res = await aiRequestManager.execute({
+        mode: freeMode,
+        aiEnabled: settings.aiEnabled && freeMode !== 'offline',
+        remoteCall: () =>
+          requestAiPortrait(
+            { ...target, genre: session.world.genre, matureMode: Boolean(session.matureMode) },
+            settings,
+          ),
+        offlineFallback: () => null,
+      });
+
+      const resolvedImageUrl = res.data || localPortrait();
 
       setPortraitImages((prev) => ({ ...prev, [charKey]: resolvedImageUrl }));
       clearAiError();
       soundEngine.playItemUse(settings.sfxEnabled);
       showToast(
-        aiRasterUrl
+        res.data
           ? `วาดภาพอนิเมะ "${target.name}" ด้วย AI เรียบร้อยแล้ว`
-          : `เปลี่ยนภาพอนิเมะ "${target.name}" เป็นเวอร์ชันใหม่แล้ว`,
+          : `เปลี่ยนภาพอนิเมะ "${target.name}" เป็นเวอร์ชันออฟไลน์ใหม่แล้ว`,
         'success',
       );
     } catch (err) {
@@ -2485,9 +2762,20 @@ export default function App() {
         .filter((m) => m.sender === 'narrator')
         .slice(-1)[0]?.text || session.location;
 
+    const localCg = () =>
+      generateProceduralSceneCgDataUrl({
+        location: session.location,
+        mood: session.mood,
+        accentHex: session.world.accentHex,
+      });
+
     try {
-      const cgUrl = settings.aiEnabled
-        ? await requestAiSceneCg(
+      const freeMode = resolveNormalizedFreeMode(settings);
+      const res = await aiRequestManager.execute({
+        mode: freeMode,
+        aiEnabled: settings.aiEnabled && freeMode !== 'offline',
+        remoteCall: () =>
+          requestAiSceneCg(
             {
               title: session.world.title,
               genre: session.world.genre,
@@ -2497,12 +2785,10 @@ export default function App() {
               matureMode: Boolean(session.matureMode),
             },
             settings,
-          )
-        : generateProceduralSceneCgDataUrl({
-            location: session.location,
-            mood: session.mood,
-            accentHex: session.world.accentHex,
-          });
+          ),
+        offlineFallback: localCg,
+      });
+      const cgUrl = res.data;
       setSession((prev) => ({
         ...prev,
         sceneCgUrl: cgUrl,
@@ -2515,26 +2801,20 @@ export default function App() {
       }));
       clearAiError();
       soundEngine.playItemUse(settings.sfxEnabled);
-      showToast(`วาดภาพฉาก CG ณ ${session.location} สำเร็จ`, 'success');
+      showToast(`สร้างภาพฉาก CG ณ ${session.location} สำเร็จ`, 'success');
     } catch (err) {
-      if (!settings.aiEnabled) {
-        const fallback = generateProceduralSceneCgDataUrl({
-          location: session.location,
-          mood: session.mood,
-          accentHex: session.world.accentHex,
-        });
-        setSession((prev) => ({
-          ...prev,
-          sceneCgUrl: fallback,
-          map: {
-            ...prev.map,
-            nodes: prev.map.nodes.map((n) =>
-              n.id === prev.map.currentNodeId ? { ...n, cgUrl: fallback } : n,
-            ),
-          },
-        }));
-      }
-      reportAiError(err, 'วาดภาพฉาก CG ด้วย AI ไม่สำเร็จ กรุณาลองใหม่', () => {
+      const fallback = localCg();
+      setSession((prev) => ({
+        ...prev,
+        sceneCgUrl: fallback,
+        map: {
+          ...prev.map,
+          nodes: prev.map.nodes.map((n) =>
+            n.id === prev.map.currentNodeId ? { ...n, cgUrl: fallback } : n,
+          ),
+        },
+      }));
+      reportAiError(err, 'วาดภาพฉาก CG ด้วย AI ไม่สำเร็จ ระบบใช้ฉากออฟไลน์แทนแล้ว', () => {
         handleAiPaintScene();
       });
     } finally {
@@ -2642,28 +2922,32 @@ export default function App() {
       defaultSub?.sceneKey || node.sceneKey,
     );
     const locText = defaultSub ? `${node.name} — ${defaultSub.name}` : node.name;
-    const updatedSession: SessionState = {
-      ...session,
-      lastPlayedAt: new Date().toISOString(),
-      location: locText,
-      sceneKey: syncedSceneKey,
-      sceneCgUrl: node.cgUrl,
-      map: {
-        ...session.map,
-        currentNodeId: node.id,
-        currentSubLocationId: defaultSub?.id,
-        nodes: session.map.nodes.map((n) =>
-          n.id === node.id
-            ? { ...n, sceneKey: syncedSceneKey, visitCount: (n.visitCount || 0) + 1 }
-            : n,
-        ),
+    const { nextSession: traveledWithTick } = runWorldTick(
+      {
+        ...session,
+        lastPlayedAt: new Date().toISOString(),
+        location: locText,
+        sceneKey: syncedSceneKey,
+        sceneCgUrl: node.cgUrl,
+        map: {
+          ...session.map,
+          currentNodeId: node.id,
+          currentSubLocationId: defaultSub?.id,
+          nodes: session.map.nodes.map((n) =>
+            n.id === node.id
+              ? { ...n, sceneKey: syncedSceneKey, visitCount: (n.visitCount || 0) + 1 }
+              : n,
+          ),
+        },
       },
-    };
-    setSession(updatedSession);
+      60,
+      { reason: 'travel' },
+    );
+    setSession(traveledWithTick);
     setStoryTab('stage');
     soundEngine.playItemUse(settings.sfxEnabled);
     executeTurn(
-      updatedSession,
+      traveledWithTick,
       `*เดินทางไปยัง "${locText}"${node.description ? ` (${node.description})` : ''}*`,
       'ic',
     );
@@ -2678,25 +2962,29 @@ export default function App() {
     }
     const syncedSceneKey = sub.sceneKey || node.sceneKey || session.sceneKey;
     const locText = `${node.name} — ${sub.name}`;
-    const updatedSession: SessionState = {
-      ...session,
-      lastPlayedAt: new Date().toISOString(),
-      location: locText,
-      sceneKey: syncedSceneKey,
-      map: {
-        ...session.map,
-        currentNodeId: node.id,
-        currentSubLocationId: sub.id,
-        nodes: session.map.nodes.map((n) =>
-          n.id === node.id ? { ...n, visitCount: (n.visitCount || 0) + 1 } : n,
-        ),
+    const { nextSession: traveledSubWithTick } = runWorldTick(
+      {
+        ...session,
+        lastPlayedAt: new Date().toISOString(),
+        location: locText,
+        sceneKey: syncedSceneKey,
+        map: {
+          ...session.map,
+          currentNodeId: node.id,
+          currentSubLocationId: sub.id,
+          nodes: session.map.nodes.map((n) =>
+            n.id === node.id ? { ...n, visitCount: (n.visitCount || 0) + 1 } : n,
+          ),
+        },
       },
-    };
-    setSession(updatedSession);
+      15,
+      { reason: 'travel' },
+    );
+    setSession(traveledSubWithTick);
     setStoryTab('stage');
     soundEngine.playItemUse(settings.sfxEnabled);
     executeTurn(
-      updatedSession,
+      traveledSubWithTick,
       `*เดินเท้าเข้าสู่ "${sub.name}" ภายใน ${node.name} (${sub.description})*`,
       'ic',
     );
@@ -2743,18 +3031,24 @@ export default function App() {
     if (isBusy || isScoutingMap) return;
     setIsScoutingMap(true);
     try {
-      const scouted = settings.aiEnabled
-        ? await requestAiMapScout(session, fromNode, settings)
-        : {
-            name: `เขตลับข้าง${fromNode.name.split('—')[0].trim().slice(0, 14)}`,
-            type: (fromNode.type === 'hub' ? 'mystery' : 'danger') as MapNode['type'],
-            sceneKey: inferSceneKeyForLocation(fromNode.name, 'mystery', session.world),
-            description: `เส้นทางลับที่เชื่อมต่อจาก ${fromNode.name} เต็มไปด้วยร่องรอยใหม่ที่รอการสำรวจ`,
-            dangerLevel: 3,
-            hook: `พบร่องรอยปริศนาใหม่มุ่งหน้าสู่พื้นที่นี้`,
-            iconKey: (fromNode.type === 'hub' ? 'shrine' : 'dungeon') as MapIconKey,
-            realmId: fromNode.realmId,
-          };
+      const freeMode = resolveNormalizedFreeMode(settings);
+      const localScout = () => ({
+        name: `เขตลับข้าง${fromNode.name.split('—')[0].trim().slice(0, 14)}`,
+        type: (fromNode.type === 'hub' ? 'mystery' : 'danger') as MapNode['type'],
+        sceneKey: inferSceneKeyForLocation(fromNode.name, 'mystery', session.world),
+        description: `เส้นทางลับที่เชื่อมต่อจาก ${fromNode.name} เต็มไปด้วยร่องรอยใหม่ที่รอการสำรวจ`,
+        dangerLevel: 3,
+        hook: `พบร่องรอยปริศนาใหม่มุ่งหน้าสู่พื้นที่นี้`,
+        iconKey: (fromNode.type === 'hub' ? 'shrine' : 'dungeon') as MapIconKey,
+        realmId: fromNode.realmId,
+      });
+      const res = await aiRequestManager.execute({
+        mode: freeMode,
+        aiEnabled: settings.aiEnabled && freeMode !== 'offline',
+        remoteCall: () => requestAiMapScout(session, fromNode, settings),
+        offlineFallback: localScout,
+      });
+      const scouted = res.data;
 
       if (session.map.nodes.some((n) => n.name.toLowerCase() === scouted.name.toLowerCase())) {
         showToast(`สำรวจพบ "${scouted.name}" ที่มีอยู่แล้วบนแผนที่`, 'info');
@@ -2865,19 +3159,29 @@ export default function App() {
 
   const handleDeleteMapNode = (nodeId: string) => {
     if (nodeId === session.map.currentNodeId) return;
-    setSession((prev) => ({
-      ...prev,
-      map: {
-        ...prev.map,
-        nodes: prev.map.nodes
-          .filter((n) => n.id !== nodeId)
-          .map((n) => ({
-            ...n,
-            connectedTo: n.connectedTo.filter((id) => id !== nodeId),
-          })),
+    const node = session.map.nodes.find((n) => n.id === nodeId);
+    setConfirmModal({
+      title: `ลบหมุด "${node?.name || 'สถานที่'}" ออกจากแผนที่?`,
+      description: 'เส้นทางเชื่อมต่อและจุดย่อยของหมุดนี้จะถูกลบออกจากแผนที่ปัจจุบัน',
+      confirmLabel: 'ลบหมุด',
+      tone: 'danger',
+      onConfirm: () => {
+        setConfirmModal(null);
+        setSession((prev) => ({
+          ...prev,
+          map: {
+            ...prev.map,
+            nodes: prev.map.nodes
+              .filter((n) => n.id !== nodeId)
+              .map((n) => ({
+                ...n,
+                connectedTo: n.connectedTo.filter((id) => id !== nodeId),
+              })),
+          },
+        }));
+        showToast('ลบหมุดสถานที่ออกจากแผนที่แล้ว', 'info');
       },
-    }));
-    showToast('ลบหมุดสถานที่ออกจากแผนที่แล้ว', 'info');
+    });
   };
 
   const handleAddManualMemoryAnchor = (e: React.FormEvent) => {
@@ -2966,24 +3270,29 @@ export default function App() {
     if (isSummarizingMemory) return;
     setIsSummarizingMemory(true);
     try {
-      let anchor: MemoryAnchor;
-      if (settings.aiEnabled) {
-        const aiSummary = await requestAiMemorySummary(session, settings);
-        anchor = {
-          id: `anchor-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
-          summary: aiSummary,
-          pinned: true,
-          arcEpisode: `ARC ${session.arcNumber} · EP.${session.episodeNumber}`,
-          turnRange: `ถึงจังหวะ ${session.turn}`,
-        };
-      } else {
-        anchor = buildLocalMemoryAnchor(
-          session.memories,
-          session.arcNumber,
-          session.episodeNumber,
-          session.turn,
-        );
-      }
+      const freeMode = resolveNormalizedFreeMode(settings);
+      const localAnchor = buildLocalMemoryAnchor(
+        session.memories,
+        session.arcNumber,
+        session.episodeNumber,
+        session.turn,
+      );
+      const res = await aiRequestManager.execute({
+        mode: freeMode,
+        aiEnabled: settings.aiEnabled && freeMode !== 'offline',
+        remoteCall: () => requestAiMemorySummary(session, settings),
+        offlineFallback: () => localAnchor.summary,
+      });
+      const anchor: MemoryAnchor =
+        res.source === 'gemini'
+          ? {
+              id: `anchor-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
+              summary: res.data,
+              pinned: true,
+              arcEpisode: `ARC ${session.arcNumber} · EP.${session.episodeNumber}`,
+              turnRange: `ถึงจังหวะ ${session.turn}`,
+            }
+          : localAnchor;
       setSession((prev) => ({
         ...prev,
         memoryAnchors: [anchor, ...(prev.memoryAnchors || [])],
@@ -3017,10 +3326,189 @@ export default function App() {
   };
 
   const handleDeleteMemoryAnchor = (anchorId: string) => {
-    setSession((prev) => ({
-      ...prev,
-      memoryAnchors: (prev.memoryAnchors || []).filter((a) => a.id !== anchorId),
-    }));
+    setConfirmModal({
+      title: 'ลบความทรงจำระยะยาวที่ปักหมุดไว้?',
+      description: 'AI จะไม่นำหมุดความจำนี้มาใช้ทบทวนในเทิร์นถัดไปอีก',
+      confirmLabel: 'ลบหมุดความจำ',
+      tone: 'danger',
+      onConfirm: () => {
+        setConfirmModal(null);
+        setSession((prev) => ({
+          ...prev,
+          memoryAnchors: (prev.memoryAnchors || []).filter((a) => a.id !== anchorId),
+        }));
+      },
+    });
+  };
+
+  const handleAdvanceWorldTime = (
+    minutes: number,
+    label: string,
+    reason: 'manual_advance' | 'rest',
+  ) => {
+    if (isBusy) return;
+    const { nextSession, report } = runWorldTick(session, minutes, {
+      reason,
+      forceWorldEvent: minutes >= 60,
+    });
+    const stampedSession =
+      reason === 'rest'
+        ? {
+            ...nextSession,
+            rpg: {
+              ...nextSession.rpg,
+              hp: Math.min(nextSession.rpg.maxHp, nextSession.rpg.hp + Math.round(nextSession.rpg.maxHp * 0.4)),
+              mp: Math.min(nextSession.rpg.maxMp, nextSession.rpg.mp + Math.round(nextSession.rpg.maxMp * 0.45)),
+            },
+          }
+        : nextSession;
+    setSession(applyMilestoneAchievements(stampedSession));
+    soundEngine.playItemUse(settings.sfxEnabled);
+    const eventNote =
+      report.generatedEvents[0]?.title || report.npcInteractions[0]?.summary || report.economySummary;
+    showToast(`${label} · ${report.worldTimeLabel} (${eventNote})`, 'info');
+  };
+
+  const handleSendCharacterModeMessage = async (characterId: string, text: string) => {
+    const clean = text.trim();
+    if (!clean || isSendingCharChat) return;
+    const target = session.cast.find((c) => c.id === characterId);
+    if (!target) return;
+
+    setIsSendingCharChat(true);
+    try {
+      const freeMode = resolveNormalizedFreeMode(settings);
+      const clock = session.worldClock || createInitialWorldClock(session.world);
+      const worldTime = formatWorldClockThai(clock);
+      const res = await aiRequestManager.execute({
+        mode: freeMode,
+        aiEnabled: settings.aiEnabled && freeMode !== 'offline',
+        remoteCall: async () => {
+          const remote = await requestAiCharacterChat({
+            worldTitle: session.world.title,
+            character: target,
+            playerMessage: clean,
+            recentChat: session.characterChats?.[characterId] || [],
+            worldTime,
+            location: session.location,
+            settings,
+          });
+          return {
+            replyText: remote.reply,
+            emotion: remote.emotion,
+            trustDelta: remote.trustDelta ?? 1,
+            respectDelta: remote.respectDelta ?? 1,
+            friendshipDelta: Math.max(0, Math.round(((remote.trustDelta ?? 1) + (remote.respectDelta ?? 1)) / 2)),
+            suspicionDelta: remote.suspicionDelta ?? 0,
+            memoryCreated: remote.memorySummary || undefined,
+          };
+        },
+        offlineFallback: () => generateOfflineCharacterReply(session, target, clean),
+      });
+
+      const updated = applyCharacterModeInteraction(session, characterId, clean, res.data);
+      const { nextSession: ticked } = runWorldTick(updated, 10, { reason: 'player_turn' });
+      setSession(applyMilestoneAchievements(ticked));
+      soundEngine.playAffinityChange(settings.sfxEnabled, res.data.trustDelta + res.data.friendshipDelta);
+      if (res.data.memoryCreated) {
+        showToast(`บันทึกความทรงจำร่วมกับ ${target.name} แล้ว`, 'success');
+      }
+    } catch (err) {
+      reportAiError(err, 'ไม่สามารถส่งข้อความใน Character Mode ได้');
+    } finally {
+      setIsSendingCharChat(false);
+    }
+  };
+
+  const handleDuplicateWorld = (world: WorldConfig) => {
+    const copy: WorldConfig = normalizeWorldConfig({
+      ...world,
+      id: `custom-copy-${Date.now()}`,
+      isCustom: true,
+      tropeCategory: 'custom',
+      badge: 'DUPLICATED CARD',
+      title: `${world.title} (สำเนา)`,
+    });
+    setCustomWorlds((prev) => [copy, ...prev]);
+    soundEngine.playItemUse(settings.sfxEnabled);
+    showToast(`คัดลอก "${world.title}" เข้าสู่การ์ดของฉันแล้ว`, 'success');
+  };
+
+  const handleExportFullBackup = () => {
+    const payload = createFullBackupPayload({
+      activeSession: session,
+      saves,
+      playHistory,
+      customWorlds,
+      favoriteWorldIds,
+      settings,
+    });
+    const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `novus-luminum-full-backup-${new Date().toISOString().slice(0, 10)}.json`;
+    a.click();
+    URL.revokeObjectURL(url);
+    showToast('ส่งออก Full Backup (คัดกรองคีย์ลับแล้ว) สำเร็จ', 'success');
+  };
+
+  const handleImportFullBackup = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      try {
+        const parsed = JSON.parse(String(reader.result));
+        const res = validateImportedBackup(parsed);
+        if (!res.ok || !res.backup) {
+          showToast(res.error || 'ไฟล์ Full Backup ไม่ถูกต้อง', 'error');
+          return;
+        }
+        const b = res.backup;
+        if (b.saves.length > 0) setSaves(b.saves);
+        if (b.playHistory.length > 0) setPlayHistory(b.playHistory);
+        if (b.customWorlds.length > 0) setCustomWorlds(b.customWorlds);
+        if (b.favoriteWorldIds.length > 0) setFavoriteWorldIds(b.favoriteWorldIds);
+        if (b.activeSession) {
+          setSession(b.activeSession);
+          setActiveTab('play');
+          setStoryTab('stage');
+        }
+        showToast(
+          `กู้คืน Full Backup สำเร็จ (${b.saves.length} เซฟ · ${b.customWorlds.length} โลก)`,
+          'success',
+        );
+      } catch {
+        showToast('ไม่สามารถอ่านไฟล์ Full Backup JSON ได้', 'error');
+      }
+    };
+    reader.readAsText(file);
+    e.target.value = '';
+  };
+
+  const handleRecoverCorruptedSaveJson = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      const { recovered, droppedCount } = recoverCorruptedSaveJson(String(reader.result));
+      if (recovered.length === 0) {
+        showToast('ไม่พบข้อมูลเซฟที่กู้คืนได้จากไฟล์นี้', 'error');
+        return;
+      }
+      setSaves((prev) => {
+        const existingIds = new Set(prev.map((s) => s.id));
+        const uniqueNew = recovered.filter((s) => !existingIds.has(s.id));
+        return [...uniqueNew, ...prev];
+      });
+      showToast(
+        `กู้คืนเซฟที่เสียหายได้ ${recovered.length} รายการ${droppedCount > 0 ? ` (ข้ามรายการเสียหาย ${droppedCount})` : ''}`,
+        'success',
+      );
+    };
+    reader.readAsText(file);
+    e.target.value = '';
   };
 
   const handleQuickManaAction = (action: 'meditate' | 'restore') => {
@@ -3136,9 +3624,20 @@ export default function App() {
             onOpenAchievementsGallery={() => setShowAchievementsModal(true)}
             onPlayWorld={handleSelectWorld}
             onCustomizeWorld={openWorldCustomizer}
+            onDuplicateWorld={handleDuplicateWorld}
             onDeleteWorld={(worldId) => {
-              setCustomWorlds((prev) => prev.filter((w) => w.id !== worldId));
-              showToast('ลบ Story Card แล้ว', 'info');
+              const target = customWorlds.find((w) => w.id === worldId);
+              setConfirmModal({
+                title: `ลบ Story Card "${target?.title || 'การ์ดนี้'}"?`,
+                description: 'การ์ดโลกที่คุณสร้างเองจะถูกลบออกจากคลังถาวร',
+                confirmLabel: 'ลบ Story Card',
+                tone: 'danger',
+                onConfirm: () => {
+                  setConfirmModal(null);
+                  setCustomWorlds((prev) => prev.filter((w) => w.id !== worldId));
+                  showToast('ลบ Story Card แล้ว', 'info');
+                },
+              });
             }}
             onCreateNew={() => setShowCreatorModal(true)}
             onImportStoryCard={(imported) => {
@@ -3167,7 +3666,7 @@ export default function App() {
 
         {activeTab === 'play' && (
           <div className="flex-1 flex flex-col max-w-5xl w-full mx-auto px-4 lg:px-8 py-4 gap-4">
-            {/* Active Story Header & 5 Story Sub-Tabs + Adult Mode Toggle */}
+            {/* Active Story Header & Story Sub-Tabs + Engine Badge */}
             <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 pb-3 border-b border-white/10">
               <div className="min-w-0">
                 <div className="flex flex-wrap items-center gap-2">
@@ -3175,6 +3674,31 @@ export default function App() {
                     {session.world.title}
                   </div>
                   <span className="text-[11px] font-mono text-emerald-300">· Open-End</span>
+                  <span
+                    data-testid="ai-engine-mode-badge"
+                    className={`rounded-md border px-1.5 py-0.5 text-[10px] font-mono ${
+                      !settings.aiEnabled || resolveNormalizedFreeMode(settings) === 'offline'
+                        ? 'border-sky-400/35 bg-sky-500/10 text-sky-200'
+                        : aiRuntime.cooldownActive
+                          ? 'border-amber-400/35 bg-amber-500/10 text-amber-200'
+                          : aiServerConfigured === false
+                            ? 'border-slate-400/35 bg-white/5 text-slate-300'
+                            : 'border-emerald-400/35 bg-emerald-500/10 text-emerald-200'
+                    }`}
+                  >
+                    {!settings.aiEnabled || resolveNormalizedFreeMode(settings) === 'offline'
+                      ? 'Offline Template Engine'
+                      : aiRuntime.cooldownActive
+                        ? `AI Cooldown → Offline (${Math.ceil(aiRuntime.cooldownRemainingMs / 1000)}s)`
+                        : aiServerConfigured === false
+                          ? 'Offline Fallback (ยังไม่ตั้งค่า Key)'
+                          : `${getFreeModelSpec(settings.geminiModel).shortLabel}${
+                              resolveNormalizedFreeMode(settings) === 'auto' &&
+                              aiRuntime.configuredProviders.length > 1
+                                ? ` · +${aiRuntime.configuredProviders.length - 1} ค่ายสำรอง`
+                                : ''
+                            }`}
+                  </span>
                   {session.matureMode && (
                     <span className="text-[11px] font-mono font-semibold text-rose-400">
                       · ADULT 18+ CRIMSON
@@ -3218,8 +3742,10 @@ export default function App() {
                     [
                       { id: 'stage', label: 'เนื้อเรื่อง', icon: BookOpen },
                       { id: 'character', label: 'ตัวละคร', icon: User },
+                      { id: 'character_mode', label: 'คุยส่วนตัว', icon: Heart },
                       { id: 'map', label: 'แผนที่', icon: MapIcon },
                       { id: 'economy_politics', label: 'เศรษฐกิจและการเมือง', icon: Landmark },
+                      { id: 'world_events', label: 'เหตุการณ์โลก', icon: History },
                       { id: 'achievements', label: 'ความสำเร็จ', icon: Trophy },
                     ] as const
                   ).map((sub) => {
@@ -3244,6 +3770,14 @@ export default function App() {
                 </div>
               </div>
             </div>
+
+            <WorldClockBar
+              clock={session.worldClock || createInitialWorldClock(session.world)}
+              onAdvanceTime={handleAdvanceWorldTime}
+              onOpenEventsTab={() => setStoryTab('world_events')}
+              eventCount={(session.worldEventLedger || []).length}
+              disabled={isBusy}
+            />
 
             {storyTab === 'stage' && (
               <>
@@ -3322,6 +3856,8 @@ export default function App() {
                 typewriterEnabled={settings.typewriterEnabled}
                 sfxEnabled={settings.sfxEnabled}
                 ambientEnabled={settings.ambientEnabled}
+                animationsEnabled={settings.animationsEnabled}
+                portraitAnimationSettings={settings.portraitAnimation}
                 floatingPopups={floatingPopups}
                 isPaintingPortrait={
                   paintingPortraitKey === (primaryCast ? primaryCast.id : 'protagonist')
@@ -3383,6 +3919,8 @@ export default function App() {
                 portraitImages={portraitImages}
                 speakingMsgId={speakingMsgId}
                 isBusy={isBusy}
+                animationsEnabled={settings.animationsEnabled}
+                portraitAnimationSettings={settings.portraitAnimation}
                 isStreaming={isGenerating}
                 streamingText={streamingText}
                 streamStatusLabel={streamStatusLabel}
@@ -3399,6 +3937,7 @@ export default function App() {
                 <section className="rounded-2xl bg-[var(--nl-surface)] border border-white/10 p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center gap-4">
                   <AnimePortrait
                     size="lg"
+                    characterId={primaryCast ? primaryCast.id : 'protagonist'}
                     name={primaryCast ? primaryCast.name : session.world.protagonist.name}
                     appearance={
                       primaryCast ? primaryCast.appearance : session.world.protagonist.appearance
@@ -3406,6 +3945,9 @@ export default function App() {
                     role={primaryCast ? primaryCast.role : session.world.protagonist.role}
                     gender={primaryCast ? primaryCast.gender : session.world.protagonist.gender}
                     mood={session.mood}
+                    personality={
+                      primaryCast ? primaryCast.stance : session.world.protagonist.persona
+                    }
                     genre={session.world.genre}
                     voiceTone={
                       primaryCast ? primaryCast.voiceTone : session.world.protagonist.voiceTone
@@ -3413,7 +3955,20 @@ export default function App() {
                     portraitUrl={
                       primaryCast ? primaryCast.portraitUrl : session.world.protagonist.portraitUrl
                     }
+                    portraitManifest={
+                      primaryCast
+                        ? primaryCast.portraitManifest
+                        : session.world.protagonist.portraitManifest
+                    }
+                    animationProfileId={
+                      primaryCast
+                        ? primaryCast.animationProfileId
+                        : session.world.protagonist.animationProfileId
+                    }
+                    portraitAnimation={settings.portraitAnimation}
                     emotionKey={latestNarratorMsg?.emotion || 'neutral'}
+                    animatedLoop={settings.animationsEnabled}
+                    isSpeaking={Boolean(latestNarratorMsg && speakingMsgId === latestNarratorMsg.id)}
                     tension={session.tension}
                     affinity={primaryCast?.affinity}
                     relationshipTier={primaryCast?.relationshipTier}
@@ -3592,6 +4147,7 @@ export default function App() {
                           <div className="flex items-center gap-3 min-w-0">
                             <AnimePortrait
                               size="sm"
+                              characterId={primaryCast ? primaryCast.id : 'protagonist'}
                               name={primaryCast ? primaryCast.name : session.world.protagonist.name}
                               appearance={
                                 primaryCast
@@ -3614,6 +4170,8 @@ export default function App() {
                                   ? primaryCast.portraitUrl
                                   : session.world.protagonist.portraitUrl
                               }
+                              portraitAnimation={settings.portraitAnimation}
+                              animatedLoop={settings.animationsEnabled}
                               emotionKey={emo.key}
                               tension={session.tension}
                               customImageUrl={
@@ -4016,16 +4574,21 @@ export default function App() {
                 <div className="flex flex-col sm:flex-row sm:items-center gap-4">
                   <AnimePortrait
                     size="lg"
+                    characterId="protagonist"
                     name={session.world.protagonist.name}
                     appearance={session.world.protagonist.appearance}
                     role={session.world.protagonist.role}
                     gender={session.world.protagonist.gender}
                     mood={session.world.protagonist.persona}
+                    personality={session.world.protagonist.persona}
                     genre={session.world.genre}
                     voiceTone={session.world.protagonist.voiceTone}
                     portraitUrl={session.world.protagonist.portraitUrl}
+                    portraitManifest={session.world.protagonist.portraitManifest}
+                    animationProfileId={session.world.protagonist.animationProfileId}
+                    portraitAnimation={settings.portraitAnimation}
                     emotionKey={session.protagonistEmotion || 'neutral'}
-                    animatedLoop={true}
+                    animatedLoop={settings.animationsEnabled}
                     isPainting={paintingPortraitKey === 'protagonist'}
                     onAiPaint={() => handleAiPaintPortrait('protagonist')}
                     customImageUrl={portraitImages['protagonist']}
@@ -4655,6 +5218,12 @@ export default function App() {
               ) : (
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                   {session.cast.map((char) => {
+                    const enrichedChar = enrichCastMember(char, {
+                      mapNodes: session.map?.nodes,
+                      factions: session.politics?.factions,
+                      currentNodeId: session.map?.currentNodeId,
+                      timeOfDay: session.worldClock?.timeOfDay,
+                    });
                     const aff = typeof char.affinity === 'number' ? char.affinity : 35;
                     const tier = char.relationshipTier || getRelationshipTier(aff);
                     const kp = char.knowledgeProfile;
@@ -4677,16 +5246,21 @@ export default function App() {
                         <div className="flex items-start gap-3.5">
                           <AnimePortrait
                             size="md"
+                            characterId={char.id}
                             name={char.name}
                             appearance={char.appearance}
                             role={known.has('role') ? char.role : 'ตัวละครที่เพิ่งพบ'}
                             gender={char.gender}
                             mood={char.mood}
+                            personality={char.stance}
                             genre={session.world.genre}
                             voiceTone={char.voiceTone}
                             portraitUrl={char.portraitUrl}
+                            portraitManifest={char.portraitManifest}
+                            animationProfileId={char.animationProfileId}
+                            portraitAnimation={settings.portraitAnimation}
                             emotionKey={char.currentEmotion || (char.isPrimary ? latestNarratorMsg?.emotion : 'neutral')}
-                            animatedLoop={true}
+                            animatedLoop={settings.animationsEnabled}
                             tension={session.tension}
                             affinity={aff}
                             relationshipTier={tier}
@@ -4887,6 +5461,38 @@ export default function App() {
                               style={{ width: `${aff}%`, backgroundColor: barColor }}
                             />
                           </div>
+                        </div>
+
+                        {/* Living NPC Schedule, Goal & Character Mode Shortcut */}
+                        <div className="rounded-lg border border-white/10 bg-[var(--nl-surface)] p-2.5 space-y-1.5 text-[11px]">
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <span className="text-amber-300 font-medium">
+                              กิจวัตร: {enrichedChar.currentActivity}
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setSelectedCharModeId(char.id);
+                                setStoryTab('character_mode');
+                              }}
+                              className="inline-flex items-center gap-1 rounded-lg bg-[var(--nl-accent)]/20 hover:bg-[var(--nl-accent)] border border-[var(--nl-accent)]/40 px-2.5 py-1 text-[11px] font-medium text-white transition-colors"
+                            >
+                              <Heart className="w-3 h-3" />
+                              <span>คุยส่วนตัว (Character Mode)</span>
+                            </button>
+                          </div>
+                          <div className="text-slate-300">
+                            เป้าหมาย: {enrichedChar.goals?.shortTerm} · มุมมอง: {enrichedChar.opinionAboutPlayer}
+                          </div>
+                          {enrichedChar.relationshipDimensions && (
+                            <div className="flex flex-wrap gap-2 text-[10px] font-mono text-slate-400">
+                              <span>ไว้ใจ {enrichedChar.relationshipDimensions.trust}</span>
+                              <span>· นับถือ {enrichedChar.relationshipDimensions.respect}</span>
+                              <span>· มิตรภาพ {enrichedChar.relationshipDimensions.friendship}</span>
+                              <span>· ระแวง {enrichedChar.relationshipDimensions.suspicion}</span>
+                              <span>· ความจำ {(enrichedChar.characterMemories || []).length}</span>
+                            </div>
+                          )}
                         </div>
 
                         {/* Trust Notes */}
@@ -5275,6 +5881,20 @@ export default function App() {
               </div>
             )}
 
+            {storyTab === 'character_mode' && (
+              <CharacterModeView
+                session={session}
+                portraitImages={portraitImages}
+                animationsEnabled={settings.animationsEnabled}
+                portraitAnimationSettings={settings.portraitAnimation}
+                selectedCharacterId={selectedCharModeId}
+                onSelectCharacter={setSelectedCharModeId}
+                onSendMessage={handleSendCharacterModeMessage}
+                isSending={isSendingCharChat}
+                onBackToStory={() => setStoryTab('stage')}
+              />
+            )}
+
             {storyTab === 'economy_politics' && (
               <EconomyPoliticsPanel
                 session={session}
@@ -5282,6 +5902,22 @@ export default function App() {
                 onInvest={handleInvest}
                 onPoliticalAction={handlePoliticalAction}
                 onBuyBag={handleBuyBag}
+                onTriggerPoliticalIncident={handleTriggerPoliticalIncident}
+              />
+            )}
+
+            {storyTab === 'world_events' && (
+              <WorldEventsLedgerView
+                ledger={session.worldEventLedger || []}
+                consequenceFlags={session.consequenceFlags || []}
+                storyBranches={session.storyBranches || []}
+                onTriggerWorldTick={(mins) =>
+                  handleAdvanceWorldTime(
+                    mins,
+                    `+${Math.max(1, Math.round(mins / 60))} ชม.`,
+                    'manual_advance',
+                  )
+                }
               />
             )}
 
@@ -5380,7 +6016,19 @@ export default function App() {
                         </button>
                         <button
                           type="button"
-                          onClick={() => setSaves((prev) => prev.filter((s) => s.id !== slot.id))}
+                          onClick={() =>
+                            setConfirmModal({
+                              title: `ลบเซฟ "${slot.label}"?`,
+                              description: 'ข้อมูลเซฟช่องนี้จะถูกลบออกจากเบราว์เซอร์ถาวร',
+                              confirmLabel: 'ลบเซฟ',
+                              tone: 'danger',
+                              onConfirm: () => {
+                                setConfirmModal(null);
+                                setSaves((prev) => prev.filter((s) => s.id !== slot.id));
+                                showToast(`ลบเซฟ "${slot.label}" แล้ว`, 'info');
+                              },
+                            })
+                          }
                           className="p-1.5 rounded-lg text-slate-500 hover:text-rose-400"
                           aria-label="ลบเซฟ"
                         >
@@ -5390,6 +6038,56 @@ export default function App() {
                     </div>
                   ))
                 )}
+              </div>
+
+              {/* Full Backup Export/Import & Corrupted Save Rescue */}
+              <div className="rounded-xl bg-[var(--nl-bg)] border border-white/10 p-3.5 space-y-2.5">
+                <div className="text-xs font-semibold text-white">
+                  สำรองข้อมูลทั้งระบบ (Full Backup) & กู้คืนไฟล์เซฟเสียหาย
+                </div>
+                <p className="text-[11px] text-slate-400">
+                  ข้อมูลถูกจัดเก็บใน IndexedDB อัตโนมัติ และไฟล์สำรองทุกฉบับจะคัดกรองคีย์ลับออกก่อนส่งออกเสมอ
+                </p>
+                <div className="flex flex-wrap gap-2">
+                  <button
+                    type="button"
+                    onClick={handleExportFullBackup}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[var(--nl-accent)]/20 hover:bg-[var(--nl-accent)]/35 border border-[var(--nl-accent)]/40 text-xs text-white transition-colors"
+                  >
+                    <Download className="w-3.5 h-3.5" />
+                    <span>ส่งออก Full Backup</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => importBackupRef.current?.click()}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white/5 hover:bg-white/10 border border-white/10 text-xs text-slate-200 transition-colors"
+                  >
+                    <Upload className="w-3.5 h-3.5" />
+                    <span>นำเข้า Full Backup</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => rescueSaveRef.current?.click()}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-amber-500/15 hover:bg-amber-500/25 border border-amber-400/35 text-xs text-amber-200 transition-colors"
+                  >
+                    <RefreshCw className="w-3.5 h-3.5" />
+                    <span>กู้คืนเซฟเก่า/เสียหาย</span>
+                  </button>
+                  <input
+                    ref={importBackupRef}
+                    type="file"
+                    accept="application/json"
+                    onChange={handleImportFullBackup}
+                    className="hidden"
+                  />
+                  <input
+                    ref={rescueSaveRef}
+                    type="file"
+                    accept="application/json"
+                    onChange={handleRecoverCorruptedSaveJson}
+                    className="hidden"
+                  />
+                </div>
               </div>
             </section>
 
@@ -5445,65 +6143,175 @@ export default function App() {
                 </div>
               </div>
 
-              <div className="rounded-xl bg-[var(--nl-bg)] border border-white/10 p-3.5 flex items-center justify-between gap-3">
-                <div>
-                  <div className="text-xs font-semibold text-white">โหมดสร้างเรื่องและวาดภาพด้วย AI ฟรี</div>
-                  <div className="text-xs text-slate-400 mt-0.5">
-                    {aiServerConfigured === false
-                      ? 'ระบบพร้อมใช้งาน AI ฟรีแบบไม่ใช้คีย์ หรือใส่ GEMINI_API_KEY ใน Settings > Secrets'
-                      : 'เชื่อมต่อ AI ฟรีผ่านเซิร์ฟเวอร์อัตโนมัติ (แบบผสม Hybrid)'}
+              <div className="rounded-xl bg-[var(--nl-bg)] border border-white/10 p-3.5 space-y-3">
+                <div className="flex items-center justify-between gap-3">
+                  <div>
+                    <div className="text-xs font-semibold text-white">
+                      เชื่อมต่อ Free Tier AI ข้ามค่าย (ไม่บังคับ · 100% Free)
+                    </div>
+                    <div className="text-xs text-slate-400 mt-0.5">
+                      {aiServerConfigured === false
+                        ? 'ยังไม่พบคีย์ Free AI บนเซิร์ฟเวอร์ — เล่นด้วย Offline Template Engine ได้สมบูรณ์ 100% ฟรีตลอดเวลา'
+                        : aiRuntime.cooldownActive
+                          ? `ผู้ให้บริการ AI อยู่ในช่วง Cooldown (${Math.ceil(aiRuntime.cooldownRemainingMs / 1000)}s) — ใช้ Offline Template Engine ต่อเนื่องอัตโนมัติ`
+                          : `พร้อมใช้งาน ${aiRuntime.configuredProviders.length} ค่ายฟรี (${aiRuntime.configuredProviders.map((p) => FREE_PROVIDER_SPECS[p].shortName).join(', ')}) — หากติด 429 จะสลับข้ามค่ายหรือใช้ Offline ทันที`}
+                    </div>
                   </div>
+                  <input
+                    type="checkbox"
+                    aria-label="เปิดใช้งาน Free Tier AI ออนไลน์"
+                    checked={settings.aiEnabled && settings.freeAiMode !== 'offline'}
+                    onChange={(e) => {
+                      const checked = e.target.checked;
+                      setSettings((prev) => ({
+                        ...prev,
+                        aiEnabled: checked,
+                        freeAiMode: checked
+                          ? prev.freeAiMode === 'offline'
+                            ? 'auto'
+                            : prev.freeAiMode
+                          : 'offline',
+                      }));
+                      if (!checked) clearAiError();
+                    }}
+                    className="w-4 h-4 accent-[var(--nl-accent)] shrink-0"
+                  />
                 </div>
-                <input
-                  type="checkbox"
-                  checked={settings.aiEnabled}
-                  onChange={(e) => {
-                    const checked = e.target.checked;
-                    setSettings((prev) => ({ ...prev, aiEnabled: checked }));
-                    if (!checked) clearAiError();
-                  }}
-                  className="w-4 h-4 accent-[var(--nl-accent)]"
-                />
+
+                {/* Read-only server provider status badges */}
+                <div className="flex flex-wrap items-center gap-1.5 pt-1 border-t border-white/8">
+                  {FREE_PROVIDER_ORDER.map((providerId) => {
+                    const spec = FREE_PROVIDER_SPECS[providerId];
+                    const st = aiRuntime.providerStatuses?.[providerId];
+                    const isConfigured =
+                      st?.configured ?? aiRuntime.configuredProviders.includes(providerId);
+                    const isCooling = Boolean(st?.cooldownActive);
+                    const isBlocked = Boolean(st?.keyBlocked);
+                    return (
+                      <span
+                        key={providerId}
+                        data-testid={`provider-status-${providerId}`}
+                        title={`${spec.name} (${spec.freeTierNote})`}
+                        className={`inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-[10px] font-mono ${
+                          !isConfigured
+                            ? 'border-white/10 bg-white/[0.03] text-slate-500'
+                            : isBlocked
+                              ? 'border-rose-400/35 bg-rose-500/10 text-rose-300'
+                              : isCooling
+                                ? 'border-amber-400/35 bg-amber-500/10 text-amber-200'
+                                : 'border-emerald-400/35 bg-emerald-500/10 text-emerald-200'
+                        }`}
+                      >
+                        <span
+                          className={`w-1.5 h-1.5 rounded-full ${
+                            !isConfigured
+                              ? 'bg-slate-600'
+                              : isBlocked
+                                ? 'bg-rose-400'
+                                : isCooling
+                                  ? 'bg-amber-400'
+                                  : 'bg-emerald-400'
+                          }`}
+                        />
+                        {spec.shortName}
+                        {isCooling
+                          ? ` (${Math.ceil((st?.remainingMs || 0) / 1000)}s)`
+                          : isConfigured
+                            ? ' ✓'
+                            : ''}
+                      </span>
+                    );
+                  })}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      resetAiCooldown()
+                        .then((health) => {
+                          setAiServerConfigured(health.aiConfigured);
+                          clearAiError();
+                          showToast(
+                            health.aiConfigured
+                              ? 'รีเฟรชสถานะและล้าง Cooldown AI เรียบร้อย'
+                              : 'รีเฟรชสถานะแล้ว (ใช้งาน Offline Template Engine ฟรี)',
+                            'info',
+                          );
+                        })
+                        .catch(() => {
+                          aiRequestManager.clearCooldown();
+                          showToast('ล้างสถานะ Cooldown ฝั่งเครื่องแล้ว', 'info');
+                        });
+                    }}
+                    className="ml-auto inline-flex items-center gap-1 rounded-md border border-white/12 bg-white/5 hover:bg-white/10 px-2 py-0.5 text-[10px] text-slate-200 transition-colors"
+                  >
+                    <RefreshCw className="w-3 h-3" />
+                    รีเฟรช / ล้าง Cooldown
+                  </button>
+                </div>
               </div>
 
               <div className="space-y-1.5">
-                <label className="block text-xs text-slate-300">ระบบ AI ฟรีที่ใช้งาน (Free AI Mode)</label>
+                <label className="block text-xs text-slate-300">
+                  โหมดการทำงานของ Engine (Offline-First & Multi-Provider Failover)
+                </label>
                 <select
+                  aria-label="โหมดการทำงานของ Engine"
                   value={settings.freeAiMode}
-                  onChange={(e) =>
+                  onChange={(e) => {
+                    const nextMode = e.target.value as AppSettings['freeAiMode'];
                     setSettings((prev) => ({
                       ...prev,
-                      freeAiMode: e.target.value as AppSettings['freeAiMode'],
-                    }))
-                  }
+                      freeAiMode: nextMode,
+                      aiEnabled: nextMode !== 'offline',
+                    }));
+                    if (nextMode === 'offline') clearAiError();
+                  }}
                   className="w-full rounded-xl bg-[var(--nl-bg)] border border-white/12 px-3 py-2 text-xs text-white"
                 >
-                  <option value="hybrid">แบบผสม: Gemini ฟรี + AI ฟรีสำรองอัตโนมัติ (แนะนำ)</option>
-                  <option value="community">Free Community AI (ไม่ใช้คีย์ · ฟรี 100%)</option>
-                  <option value="gemini">Gemini ฟรีเท่านั้น (ใช้ GEMINI_API_KEY)</option>
+                  <option value="auto">
+                    อัตโนมัติ: สลับโมเดล Free Tier ข้ามค่าย + Offline Engine (แนะนำ)
+                  </option>
+                  <option value="offline">Offline Template Engine 100% (ไม่ใช้เน็ต/ไม่ใช้คีย์)</option>
+                  <option value="gemini">Google Gemini Free Tier เท่านั้น (+ Offline Fallback)</option>
                 </select>
                 <p className="text-[11px] text-slate-500">
-                  แบบผสมจะใช้ Gemini ฟรีเป็นหลัก และสลับไปใช้ Free Community AI อัตโนมัติทันทีหากโปรเจกต์ติดข้อจำกัด Free Tier (403)
+                  โหมดอัตโนมัติจะเรียกโมเดลฟรีที่เลือกก่อน และหากติดโควตา (429) หรือตอบช้า จะสลับข้ามไปยังค่ายฟรีอื่นที่ตั้งค่าไว้ (Groq / OpenRouter :free / Mistral / Cerebras) หรือ Offline Engine ทันที
                 </p>
               </div>
 
               <div className="space-y-1.5">
-                <label className="block text-xs text-slate-300">โมเดล Gemini (สำหรับคีย์ที่รองรับ Free Tier)</label>
+                <label className="block text-xs text-slate-300">
+                  โมเดลหลักที่เลือกใช้ (Free-Tier & Zero-Cost Models หลายบริษัท)
+                </label>
                 <select
+                  aria-label="โมเดลหลักที่เลือกใช้"
                   value={settings.geminiModel}
                   onChange={(e) =>
                     setSettings((prev) => ({
                       ...prev,
-                      geminiModel: e.target.value as AppSettings['geminiModel'],
+                      geminiModel: resolveFreeModel(e.target.value),
                     }))
                   }
                   className="w-full rounded-xl bg-[var(--nl-bg)] border border-white/12 px-3 py-2 text-xs text-white"
                 >
-                  <option value="gemini-4-hydrogen">Gemini 4 Hydrogen (โมเดลฟรีที่ดีที่สุด · แนะนำ)</option>
-                  <option value="gemini-3.1-flash-lite">Gemini 3.1 Flash Lite (โมเดลฟรี · ประหยัดและไว)</option>
+                  {FREE_PROVIDER_ORDER.map((providerId) => {
+                    const providerSpec = FREE_PROVIDER_SPECS[providerId];
+                    const models = FREE_MODEL_CATALOG.filter((m) => m.provider === providerId);
+                    return (
+                      <optgroup
+                        key={providerId}
+                        label={`${providerSpec.name} — ${providerSpec.freeTierNote}`}
+                      >
+                        {models.map((m) => (
+                          <option key={m.id} value={m.id}>
+                            {m.label}
+                          </option>
+                        ))}
+                      </optgroup>
+                    );
+                  })}
                 </select>
                 <p className="text-[11px] text-slate-500">
-                  ใช้โมเดลฟรีตัวท็อป Gemini 4 Hydrogen พร้อม Thinking Mode อัตโนมัติเมื่อคีย์รองรับ
+                  ทุกตัวเลือกในรายการเป็นโมเดล Free Tier หรือ :free แบบไม่มีค่าใช้จ่าย การตั้งค่ากุญแจทำผ่านตัวแปรสภาพแวดล้อมฝั่งเซิร์ฟเวอร์เท่านั้น (Secrets / .env)
                 </p>
               </div>
 
@@ -5512,6 +6320,7 @@ export default function App() {
                   ระดับความลึกการคิดของ AI (Thinking Depth)
                 </label>
                 <select
+                  aria-label="ระดับความลึกการคิดของ AI"
                   value={settings.aiThinkingDepth}
                   onChange={(e) =>
                     setSettings((prev) => ({
@@ -5526,7 +6335,7 @@ export default function App() {
                   <option value="deep">คิดละเอียด (High Thinking · เนื้อเรื่องซับซ้อน ใช้เวลามากขึ้น)</option>
                 </select>
                 <p className="text-[11px] text-slate-500">
-                  หาก AI ตอบช้ากว่า 16-22 วินาทีหรือเกิดข้อผิดพลาด ระบบ Hybrid จะสลับไป AI สำรองให้อัตโนมัติก่อนแจ้งเตือน
+                  หากโมเดลตอบช้าหรือโควตาเต็ม (429) ระบบจะสลับไปยังโมเดลสำรองฟรีค่ายอื่นหรือ Offline Template Engine ให้อัตโนมัติโดยไม่ค้างหน้าจอ
                 </p>
               </div>
 
@@ -5665,6 +6474,25 @@ export default function App() {
                   />
                 </label>
                 <label className="flex items-center justify-between text-xs text-slate-200 cursor-pointer">
+                  <span>แอนิเมชันและเอฟเฟกต์เคลื่อนไหว (Animations / Living 2D)</span>
+                  <input
+                    type="checkbox"
+                    checked={settings.animationsEnabled}
+                    onChange={(e) => {
+                      const nextEnabled = e.target.checked;
+                      setSettings((prev) => ({
+                        ...prev,
+                        animationsEnabled: nextEnabled,
+                        portraitAnimation: {
+                          ...prev.portraitAnimation,
+                          enabled: nextEnabled,
+                        },
+                      }));
+                    }}
+                    className="w-4 h-4 accent-[var(--nl-accent)]"
+                  />
+                </label>
+                <label className="flex items-center justify-between text-xs text-slate-200 cursor-pointer">
                   <span>เสียงบรรยากาศอนิเมะ (Ambient Audio)</span>
                   <input
                     type="checkbox"
@@ -5676,6 +6504,17 @@ export default function App() {
                   />
                 </label>
               </div>
+
+              <PortraitAnimationSettingsSection
+                settings={settings.portraitAnimation}
+                onChange={(nextPortraitAnim) =>
+                  setSettings((prev) => ({
+                    ...prev,
+                    animationsEnabled: nextPortraitAnim.enabled,
+                    portraitAnimation: nextPortraitAnim,
+                  }))
+                }
+              />
 
               <div className="rounded-xl bg-[var(--nl-bg)] border border-white/10 p-3.5 space-y-3">
                 <label className="flex items-center justify-between text-xs text-slate-200 cursor-pointer">
@@ -5755,6 +6594,16 @@ export default function App() {
         open={showAchievementsModal}
         achievements={globalAchievements}
         onClose={() => setShowAchievementsModal(false)}
+      />
+
+      <ConfirmActionModal
+        open={Boolean(confirmModal)}
+        title={confirmModal?.title || ''}
+        description={confirmModal?.description || ''}
+        confirmLabel={confirmModal?.confirmLabel}
+        tone={confirmModal?.tone}
+        onConfirm={() => confirmModal?.onConfirm()}
+        onCancel={() => setConfirmModal(null)}
       />
 
       {/* Toast Notification */}

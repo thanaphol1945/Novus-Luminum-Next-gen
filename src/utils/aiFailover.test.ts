@@ -2,15 +2,21 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   DEFAULT_FREE_MODEL,
-  clearCommunityAiCooldown,
+  FREE_MODEL_CATALOG,
+  buildFreeModelAttemptOrder,
+  clearAllProviderCooldowns,
   clearGeminiKeyBlock,
-  getCommunityCooldownInfo,
-  isCommunityAiInCooldown,
-  isCommunityBudgetOrRateError,
-  isCommunityDefinitiveBudgetError,
+  clearGeminiQuotaCooldown,
+  extractOpenAiSseDelta,
+  getConfiguredProviders,
+  getGeminiQuotaCooldownInfo,
+  isGeminiQuotaCooldownActive,
   isGeminiTemporarilyBlocked,
-  markCommunityAiCooldown,
+  isProviderCooldownActive,
   markGeminiKeyBlocked,
+  markGeminiQuotaCooldown,
+  markModelCooldown,
+  markProviderCooldown,
   resolveFreeAiMode,
   resolveFreeModel,
 } from './aiFailover';
@@ -28,30 +34,116 @@ test('Gemini temporary key blocking respects fingerprint and expiry', () => {
   clearGeminiKeyBlock();
 });
 
-test('Community AI circuit breaker activates and expires cleanly on budget/429 errors', () => {
-  clearCommunityAiCooldown();
-  assert.equal(isCommunityAiInCooldown(1000), false);
+test('Gemini Free Tier quota cooldown activates and expires cleanly on 429 errors', () => {
+  clearGeminiQuotaCooldown();
+  assert.equal(isGeminiQuotaCooldownActive(1000), false);
 
-  const budgetErr = new Error('POLLINATIONS_RATE_LIMITED_BUDGET: reached its budget');
-  assert.equal(isCommunityBudgetOrRateError(budgetErr), true);
-  assert.equal(isCommunityDefinitiveBudgetError(budgetErr), true);
-
-  markCommunityAiCooldown('POLLINATIONS_RATE_LIMITED_BUDGET', 10_000, 1000);
-  assert.equal(isCommunityAiInCooldown(5000), true);
-  const info = getCommunityCooldownInfo(5000);
+  markGeminiQuotaCooldown('GEMINI_QUOTA_EXHAUSTED_429', 90_000, 1000);
+  assert.equal(isGeminiQuotaCooldownActive(5000), true);
+  const info = getGeminiQuotaCooldownInfo(5000);
   assert.equal(info.active, true);
-  assert.equal(info.remainingMs, 6000);
+  assert.equal(info.remainingMs, 86_000);
+  assert.equal(info.reason, 'GEMINI_QUOTA_EXHAUSTED_429');
 
-  assert.equal(isCommunityAiInCooldown(12_000), false);
-  clearCommunityAiCooldown();
+  assert.equal(isGeminiQuotaCooldownActive(92_000), false);
+  clearGeminiQuotaCooldown();
 });
 
-test('resolveFreeAiMode and resolveFreeModel strictly enforce allowed zero-cost options', () => {
+test('resolveFreeAiMode migrates legacy modes and enforces zero-cost free-tier models across companies', () => {
+  assert.equal(resolveFreeAiMode('auto'), 'auto');
   assert.equal(resolveFreeAiMode('gemini'), 'gemini');
-  assert.equal(resolveFreeAiMode('community'), 'community');
-  assert.equal(resolveFreeAiMode('invalid'), 'hybrid');
+  assert.equal(resolveFreeAiMode('offline'), 'offline');
+  assert.equal(resolveFreeAiMode('hybrid'), 'auto');
+  assert.equal(resolveFreeAiMode('multi'), 'auto');
+  assert.equal(resolveFreeAiMode('community'), 'offline');
+  assert.equal(resolveFreeAiMode('invalid'), 'auto');
 
   assert.equal(resolveFreeModel('gemini-3.1-flash-lite'), 'gemini-3.1-flash-lite');
+  assert.equal(resolveFreeModel('llama-3.3-70b-versatile'), 'llama-3.3-70b-versatile');
+  assert.equal(resolveFreeModel('deepseek/deepseek-chat-v3-0324:free'), 'deepseek/deepseek-chat-v3-0324:free');
+  assert.equal(resolveFreeModel('mistral-small-latest'), 'mistral-small-latest');
+  assert.equal(resolveFreeModel('llama-3.3-70b'), 'llama-3.3-70b');
+  // Paid / deprecated models must always fall back to DEFAULT_FREE_MODEL
   assert.equal(resolveFreeModel('gemini-1.5-pro'), DEFAULT_FREE_MODEL);
+  assert.equal(resolveFreeModel('gemini-4-carbon'), DEFAULT_FREE_MODEL);
   assert.equal(resolveFreeModel('gemini-3.1-flash-lite-image'), DEFAULT_FREE_MODEL);
+  assert.equal(resolveFreeModel('openai/gpt-4o'), DEFAULT_FREE_MODEL);
+
+  // Every OpenRouter model in catalog must carry :free suffix
+  const openRouterModels = FREE_MODEL_CATALOG.filter((m) => m.provider === 'openrouter');
+  assert.ok(openRouterModels.length >= 4);
+  for (const m of openRouterModels) {
+    assert.ok(m.id.endsWith(':free'), `OpenRouter model ${m.id} must be :free`);
+  }
+});
+
+test('per-provider and per-model cooldowns isolate failures and cascade across configured free companies', () => {
+  clearAllProviderCooldowns();
+  const env = {
+    GEMINI_API_KEY: 'AIzaTest_1234567890',
+    GROQ_API_KEY: 'gsk_test_1234567890',
+    OPENROUTER_API_KEY: 'sk-or-v1-test_1234567890',
+  };
+
+  assert.deepEqual(getConfiguredProviders(env), ['gemini', 'groq', 'openrouter']);
+
+  // In offline mode, never emit online attempts
+  assert.deepEqual(
+    buildFreeModelAttemptOrder({ mode: 'offline', preferredModel: 'gemini-4-hydrogen', env }),
+    [],
+  );
+
+  // When Gemini enters cooldown, Groq & OpenRouter :free remain ready and prioritized!
+  markProviderCooldown('gemini', 'GEMINI_QUOTA_429', 60_000, 1000);
+  assert.equal(isProviderCooldownActive('gemini', 2000), true);
+  assert.equal(isProviderCooldownActive('groq', 2000), false);
+
+  const autoAfterGemini429 = buildFreeModelAttemptOrder({
+    mode: 'auto',
+    preferredModel: 'gemini-4-hydrogen',
+    env,
+    now: 2000,
+  });
+  assert.equal(autoAfterGemini429.some((a) => a.provider === 'gemini'), false);
+  assert.equal(autoAfterGemini429[0]?.provider, 'groq');
+  assert.equal(autoAfterGemini429[0]?.model, 'llama-3.3-70b-versatile');
+  assert.ok(autoAfterGemini429.some((a) => a.provider === 'openrouter'));
+
+  // In gemini-only mode, cooled Gemini yields empty list -> client falls back offline
+  assert.deepEqual(
+    buildFreeModelAttemptOrder({
+      mode: 'gemini',
+      preferredModel: 'gemini-4-hydrogen',
+      env,
+      now: 2000,
+    }),
+    [],
+  );
+
+  // Per-model cooldown on OpenRouter :free leaves sibling :free models on OpenRouter usable
+  markModelCooldown('deepseek/deepseek-chat-v3-0324:free', 'MODEL_429', 45_000, 2000);
+  const orOnlyEnv = { OPENROUTER_API_KEY: 'sk-or-v1-test_1234567890' };
+  const orCascade = buildFreeModelAttemptOrder({
+    mode: 'auto',
+    preferredModel: 'deepseek/deepseek-chat-v3-0324:free',
+    env: orOnlyEnv,
+    now: 3000,
+  });
+  assert.ok(orCascade.length >= 3);
+  assert.equal(
+    orCascade.some((a) => a.model === 'deepseek/deepseek-chat-v3-0324:free'),
+    false,
+  );
+  assert.ok(orCascade.some((a) => a.model === 'meta-llama/llama-3.3-70b-instruct:free'));
+
+  clearAllProviderCooldowns();
+});
+
+test('extractOpenAiSseDelta parses text deltas and [DONE] markers cleanly', () => {
+  assert.deepEqual(
+    extractOpenAiSseDelta('{"choices":[{"delta":{"content":"สวัสดี"}}]}'),
+    { done: false, text: 'สวัสดี' },
+  );
+  assert.deepEqual(extractOpenAiSseDelta('[DONE]'), { done: true, text: '' });
+  assert.deepEqual(extractOpenAiSseDelta('{malformed'), { done: false, text: '' });
 });

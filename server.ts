@@ -14,22 +14,32 @@ import {
   computeRetryDelayMs,
   formatAiErrorSummary,
   isClientAbortedError,
-  isGeminiFallbackEligibleError,
   isGeminiPermanentKeyError,
+  isQuotaExhaustedError,
   isTimeoutError,
   isTransientAiError,
   resolveApiErrorPayload,
 } from './src/utils/aiErrorUtils.ts';
 import {
+  ALLOWED_FREE_MODELS,
   DEFAULT_FREE_MODEL,
-  isCommunityAiInCooldown,
-  isCommunityBudgetOrRateError,
-  isCommunityDefinitiveBudgetError,
-  isGeminiTemporarilyBlocked,
-  markCommunityAiCooldown,
-  markGeminiKeyBlocked,
+  FREE_MODEL_CATALOG,
+  FREE_PROVIDER_ORDER,
+  FREE_PROVIDER_SPECS,
+  buildFreeModelAttemptOrder,
+  clearAllProviderCooldowns,
+  extractOpenAiSseDelta,
+  getConfiguredProviders,
+  getFreeModelSpec,
+  getGeminiQuotaCooldownInfo,
+  getProviderApiKey,
+  getProviderStatuses,
+  markModelCooldown,
+  markProviderCooldown,
+  markProviderKeyBlocked,
   resolveFreeAiMode,
-  resolveFreeModel,
+  type AiProviderId,
+  type FreeModelAttempt,
 } from './src/utils/aiFailover.ts';
 import {
   ALLOWED_SCENE_KEYS,
@@ -43,13 +53,25 @@ import {
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
-const PORT = Number(process.env.PORT || 3000);
-const POLLINATIONS_TEXT_ENDPOINT = 'https://text.pollinations.ai/';
+const PORT = 3000;
 
-const GEMINI_REQUEST_TIMEOUT_MS = 24000;
-const GEMINI_STREAM_FIRST_CHUNK_MS = 16000;
-const GEMINI_STREAM_TOTAL_MS = 32000;
-const POLLINATIONS_TIMEOUT_MS = 20000;
+const ALLOWED_EMOTION_KEYS = new Set([
+  'blush',
+  'warm',
+  'angry',
+  'action',
+  'shock',
+  'sad',
+  'smirk',
+  'mystery',
+  'neutral',
+]);
+
+const GEMINI_REQUEST_TIMEOUT_MS = 26000;
+const PROVIDER_REQUEST_TIMEOUT_MS = 28000;
+const STREAM_FIRST_CHUNK_MS = 20000;
+const STREAM_IDLE_CHUNK_MS = 18000;
+const STREAM_TOTAL_MS = 48000;
 
 const OPENING_SCENARIO_SEEDS = [
   'เหตุการณ์ไม่คาดฝันยามค่ำคืนหรือช่วงพลบค่ำที่เปลี่ยนบรรยากาศทันที',
@@ -188,7 +210,7 @@ async function generateContentWithRetry(
       );
     } catch (err) {
       lastError = err;
-      if (isClientAbortedError(err, signal) || isTimeoutError(err)) {
+      if (isClientAbortedError(err, signal) || isTimeoutError(err) || isQuotaExhaustedError(err)) {
         throw err;
       }
       if (attempt < maxRetries && isTransientAiError(err)) {
@@ -201,92 +223,132 @@ async function generateContentWithRetry(
   throw lastError;
 }
 
-async function callPollinationsText(
-  systemInstruction: string | undefined,
-  prompt: string,
-  jsonMode: boolean,
-  options: { maxRetries?: number; timeoutMs?: number; signal?: AbortSignal } = {},
-): Promise<string> {
-  if (isCommunityAiInCooldown()) {
-    throw new Error('POLLINATIONS_COOLDOWN_ACTIVE');
+function buildEngineLabel(provider: AiProviderId, modelId: string): string {
+  const providerSpec = FREE_PROVIDER_SPECS[provider];
+  const modelSpec = getFreeModelSpec(modelId);
+  if (provider === 'gemini') {
+    return `GEMINI · ${modelId.toUpperCase()}`;
   }
+  return `${providerSpec.shortName.toUpperCase()} · ${modelSpec.shortLabel.toUpperCase()}`;
+}
 
-  const { maxRetries = 2, timeoutMs = POLLINATIONS_TIMEOUT_MS, signal } = options;
+function buildOpenAiMessages(prompt: string, systemInstruction?: string) {
   const messages: Array<{ role: 'system' | 'user'; content: string }> = [];
   if (systemInstruction && systemInstruction.trim()) {
     messages.push({ role: 'system', content: systemInstruction.trim() });
   }
   messages.push({ role: 'user', content: prompt });
+  return messages;
+}
 
-  const freeModels = ['openai-fast', 'openai', 'mistral'];
-  let lastErr: unknown;
-  for (let attempt = 0; attempt <= maxRetries; attempt++) {
-    if (signal?.aborted) {
-      throw new Error('CLIENT_ABORTED');
+function getOpenAiHeaders(provider: AiProviderId, apiKey: string): Record<string, string> {
+  const headers: Record<string, string> = {
+    Authorization: `Bearer ${apiKey}`,
+    'Content-Type': 'application/json',
+  };
+  if (provider === 'openrouter') {
+    headers['HTTP-Referer'] = 'https://novus-luminum.local';
+    headers['X-Title'] = 'Novus Luminum';
+  }
+  return headers;
+}
+
+function isAccountLevelQuotaError(provider: AiProviderId, errMsg: string): boolean {
+  if (provider === 'gemini') return true;
+  return /insufficient_quota|billing|credits|account|monthly limit|daily limit/i.test(errMsg);
+}
+
+function recordAttemptFailure(attempt: FreeModelAttempt, err: unknown, apiKey: string) {
+  const msg = err instanceof Error ? err.message : String(err || '');
+  if (isGeminiPermanentKeyError(err) && apiKey) {
+    markProviderKeyBlocked(attempt.provider, apiKey);
+    return;
+  }
+  if (isQuotaExhaustedError(err)) {
+    if (isAccountLevelQuotaError(attempt.provider, msg)) {
+      markProviderCooldown(attempt.provider, `${attempt.provider.toUpperCase()}_QUOTA_429`, 90_000);
+    } else {
+      markModelCooldown(attempt.model, `${attempt.model}_RATE_LIMITED_429`, 60_000);
     }
+  }
+}
+
+async function callOpenAiCompatibleText(params: {
+  attempt: FreeModelAttempt;
+  apiKey: string;
+  prompt: string;
+  systemInstruction?: string;
+  jsonMode: boolean;
+  timeoutMs: number;
+  signal?: AbortSignal;
+}): Promise<{ text: string; provider: AiProviderId; modelUsed: string }> {
+  const { attempt, apiKey, prompt, systemInstruction, jsonMode, timeoutMs, signal } = params;
+  const endpoint = FREE_PROVIDER_SPECS[attempt.provider].endpoint;
+
+  const invoke = async (useJsonFormat: boolean): Promise<string> => {
+    const payload: Record<string, unknown> = {
+      model: attempt.model,
+      messages: buildOpenAiMessages(prompt, systemInstruction),
+      temperature: 0.82,
+      stream: false,
+    };
+    if (useJsonFormat) {
+      payload.response_format = { type: 'json_object' };
+    }
+
+    const response = await withTimeoutAndAbort(
+      (attemptSignal) =>
+        fetch(endpoint, {
+          method: 'POST',
+          headers: getOpenAiHeaders(attempt.provider, apiKey),
+          body: JSON.stringify(payload),
+          signal: attemptSignal,
+        }),
+      timeoutMs,
+      signal,
+      'PROVIDER_TIMEOUT',
+    );
+
+    const rawText = await response.text().catch(() => '');
+    if (!response.ok) {
+      throw new Error(`HTTP ${response.status}: ${rawText.slice(0, 500)}`);
+    }
+
+    let data: {
+      choices?: Array<{ message?: { content?: string | null } }>;
+      error?: { message?: string; code?: string | number };
+    } = {};
     try {
-      const seed = Math.floor(Math.random() * 900000) + 100000;
-      const chosenModel = freeModels[attempt] || 'openai-fast';
-      return await withTimeoutAndAbort(
-        async (attemptSignal) => {
-          const res = await fetch(POLLINATIONS_TEXT_ENDPOINT, {
-            method: 'POST',
-            headers: {
-              'Content-Type': 'application/json',
-              'User-Agent': 'NovusLuminum/1.0',
-            },
-            body: JSON.stringify({
-              messages,
-              model: chosenModel,
-              jsonMode,
-              private: true,
-              seed,
-            }),
-            signal: attemptSignal,
-          });
-
-          const bodyText = await res.text().catch(() => '');
-          if (!res.ok) {
-            if (res.status === 429) {
-              throw new Error(`POLLINATIONS_RATE_LIMITED_429: ${bodyText.slice(0, 140)}`);
-            }
-            throw new Error(`POLLINATIONS_UPSTREAM_${res.status}: ${bodyText.slice(0, 140)}`);
-          }
-          if (!bodyText.trim()) {
-            throw new Error('POLLINATIONS_EMPTY_RESPONSE');
-          }
-          if (/reached its budget|enter\.pollinations\.ai|Support Pollinations\.AI/i.test(bodyText)) {
-            throw new Error(`POLLINATIONS_RATE_LIMITED_BUDGET: ${bodyText.slice(0, 140)}`);
-          }
-          return bodyText;
-        },
-        timeoutMs,
-        signal,
-        'POLLINATIONS_TIMEOUT',
-      );
-    } catch (err) {
-      lastErr = err;
-      if (isClientAbortedError(err, signal)) {
-        throw err;
-      }
-      if (isCommunityDefinitiveBudgetError(err)) {
-        markCommunityAiCooldown('POLLINATIONS_RATE_LIMITED_BUDGET', 30_000);
-        throw err;
-      }
-      if (attempt < maxRetries && (isTransientAiError(err) || isTimeoutError(err))) {
-        await sleepWithAbort(650 * (attempt + 1), signal);
-        continue;
-      }
-      if (isCommunityBudgetOrRateError(err)) {
-        markCommunityAiCooldown('POLLINATIONS_RATE_LIMITED_429', 25_000);
-      }
-      throw err;
+      data = JSON.parse(rawText);
+    } catch {
+      throw new Error(`INVALID_JSON_FROM_${attempt.provider.toUpperCase()}`);
     }
+
+    if (data.error) {
+      throw new Error(
+        `HTTP 502: ${data.error.code || ''} ${data.error.message || 'Upstream provider error'}`,
+      );
+    }
+
+    const content = data?.choices?.[0]?.message?.content || '';
+    if (!String(content).trim()) {
+      throw new Error(`EMPTY_OUTPUT_FROM_${attempt.provider.toUpperCase()}`);
+    }
+    return String(content);
+  };
+
+  const shouldTryJsonFormat = jsonMode && attempt.spec.supportsJsonFormat;
+  try {
+    const text = await invoke(shouldTryJsonFormat);
+    return { text, provider: attempt.provider, modelUsed: attempt.model };
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err || '');
+    if (shouldTryJsonFormat && /400/.test(msg) && /response_format|json_object/i.test(msg)) {
+      const text = await invoke(false);
+      return { text, provider: attempt.provider, modelUsed: attempt.model };
+    }
+    throw err;
   }
-  if (isCommunityBudgetOrRateError(lastErr)) {
-    markCommunityAiCooldown('POLLINATIONS_RATE_LIMITED_429', 25_000);
-  }
-  throw lastErr;
 }
 
 async function generateFreeAiText(params: {
@@ -296,115 +358,91 @@ async function generateFreeAiText(params: {
   systemInstruction?: string;
   jsonMode: boolean;
   signal?: AbortSignal;
-}): Promise<{ text: string; provider: 'gemini' | 'community'; modelUsed: string }> {
+}): Promise<{ text: string; provider: AiProviderId; modelUsed: string }> {
   const mode = resolveFreeAiMode(params.settings?.freeAiMode);
-  const model = resolveFreeModel(params.settings?.geminiModel);
+  if (mode === 'offline') {
+    throw new Error('OFFLINE_MODE_REQUESTED');
+  }
+
+  const configured = getConfiguredProviders();
+  if (configured.length === 0) {
+    throw new Error('NO_CONFIGURED_AI_PROVIDERS');
+  }
+
+  const attempts = buildFreeModelAttemptOrder({
+    mode,
+    preferredModel: params.settings?.geminiModel,
+  });
+  if (attempts.length === 0) {
+    throw new Error(mode === 'gemini' ? 'GEMINI_QUOTA_COOLDOWN_ACTIVE' : 'ALL_PROVIDERS_COOLDOWN');
+  }
+
   const effectiveDepth = resolveAiThinkingDepth(params.settings?.aiThinkingDepth, params.depth);
-  const timeoutMs = effectiveDepth === 'high' ? 30000 : GEMINI_REQUEST_TIMEOUT_MS;
+  const timeoutMs = effectiveDepth === 'high' ? 32000 : PROVIDER_REQUEST_TIMEOUT_MS;
+  let lastError: unknown;
 
-  const tryGeminiWithModel = async (
-    targetModel: string,
-    targetDepth: 'high' | 'medium' | 'low',
-    targetTimeoutMs: number,
-  ) => {
-    const rawKey = process.env.GEMINI_API_KEY?.trim() || '';
-    if (!rawKey) {
-      throw new Error('MISSING_GEMINI_API_KEY');
+  for (let i = 0; i < attempts.length; i += 1) {
+    if (params.signal?.aborted) {
+      throw new Error('CLIENT_ABORTED');
     }
-    if (mode === 'hybrid' && isGeminiTemporarilyBlocked(rawKey)) {
-      throw new Error('FREE_TIER_CACHED_BYPASS');
-    }
-    const ai = getAiClient();
-    const config: Record<string, unknown> = {
-      thinkingConfig: { thinkingLevel: resolveThinkingLevel(targetModel, targetDepth) },
-    };
-    if (params.jsonMode) config.responseMimeType = 'application/json';
-    if (params.systemInstruction) config.systemInstruction = params.systemInstruction;
+    const attempt = attempts[i];
+    const apiKey = getProviderApiKey(attempt.provider);
+    if (!apiKey) continue;
 
     try {
-      const response = await generateContentWithRetry(
-        ai,
-        {
-          model: targetModel,
-          contents: params.prompt,
-          config,
-        },
-        { maxRetries: 1, timeoutMs: targetTimeoutMs, signal: params.signal },
-      );
-      return {
-        text: response.text || '',
-        provider: 'gemini' as const,
-        modelUsed: targetModel,
-      };
-    } catch (err) {
-      if (isGeminiPermanentKeyError(err) && rawKey) {
-        markGeminiKeyBlocked(rawKey);
-      }
-      throw err;
-    }
-  };
+      if (attempt.provider === 'gemini') {
+        const ai = getAiClient();
+        const config: Record<string, unknown> = {
+          thinkingConfig: { thinkingLevel: resolveThinkingLevel(attempt.model, effectiveDepth) },
+        };
+        if (params.jsonMode) config.responseMimeType = 'application/json';
+        if (params.systemInstruction) config.systemInstruction = params.systemInstruction;
 
-  const tryGemini = async () => {
-    try {
-      return await tryGeminiWithModel(model, effectiveDepth, timeoutMs);
+        const response = await generateContentWithRetry(
+          ai,
+          {
+            model: attempt.model,
+            contents: params.prompt,
+            config,
+          },
+          { maxRetries: 1, timeoutMs, signal: params.signal },
+        );
+        const text = response.text || '';
+        if (!text.trim()) {
+          throw new Error('EMPTY_OUTPUT_FROM_GEMINI');
+        }
+        return {
+          text,
+          provider: 'gemini',
+          modelUsed: attempt.model,
+        };
+      }
+
+      return await callOpenAiCompatibleText({
+        attempt,
+        apiKey,
+        prompt: params.prompt,
+        systemInstruction: params.systemInstruction,
+        jsonMode: params.jsonMode,
+        timeoutMs: attempt.spec.isReasoningModel ? Math.max(timeoutMs, 34000) : timeoutMs,
+        signal: params.signal,
+      });
     } catch (err) {
-      if (
-        isClientAbortedError(err, params.signal) ||
-        isGeminiPermanentKeyError(err) ||
-        model === 'gemini-3.1-flash-lite'
-      ) {
+      lastError = err;
+      if (isClientAbortedError(err, params.signal)) {
         throw err;
       }
-      const msg = err instanceof Error ? err.message : String(err || '');
-      if (msg === 'FREE_TIER_CACHED_BYPASS') {
-        throw err;
+      recordAttemptFailure(attempt, err, apiKey);
+      if (i < attempts.length - 1) {
+        console.log(
+          `[Novus Luminum AI Failover] ${attempt.provider}/${attempt.model} -> ${attempts[i + 1].provider}/${attempts[i + 1].model} (${formatAiErrorSummary(err)})`,
+        );
       }
-      console.log(
-        `[Novus Luminum Gemini Secondary] Fallback to gemini-3.1-flash-lite (${formatAiErrorSummary(err)})`,
-      );
-      return await tryGeminiWithModel('gemini-3.1-flash-lite', 'low', 18000);
     }
-  };
-
-  if (mode === 'community') {
-    const text = await callPollinationsText(
-      params.systemInstruction,
-      params.prompt,
-      params.jsonMode,
-      { signal: params.signal },
-    );
-    return { text, provider: 'community', modelUsed: 'free-ai-community' };
   }
 
-  if (mode === 'gemini') {
-    return tryGemini();
-  }
-
-  // Hybrid mode: try Gemini first (with flash-lite fast secondary), then Community AI
-  try {
-    return await tryGemini();
-  } catch (err) {
-    if (isClientAbortedError(err, params.signal)) {
-      throw err;
-    }
-    const msg = err instanceof Error ? err.message : String(err || '');
-    if (msg === 'FREE_TIER_CACHED_BYPASS' || isGeminiFallbackEligibleError(err, params.signal)) {
-      console.log(
-        `[Novus Luminum Failover] Gemini -> Community AI (${formatAiErrorSummary(err)})`,
-      );
-      const text = await callPollinationsText(
-        params.systemInstruction,
-        params.prompt,
-        params.jsonMode,
-        { signal: params.signal },
-      );
-      return { text, provider: 'community', modelUsed: 'free-ai-community' };
-    }
-    throw err;
-  }
+  throw lastError || new Error('ALL_PROVIDERS_COOLDOWN');
 }
-
-
 
 function handleApiError(res: express.Response, err: unknown, signal?: AbortSignal) {
   if (isClientAbortedError(err, signal) || res.writableEnded) {
@@ -417,6 +455,7 @@ function handleApiError(res: express.Response, err: unknown, signal?: AbortSigna
     error: payload.error,
     code: payload.code,
     ...(payload.detail ? { detail: payload.detail } : {}),
+    ...(payload.retryAfterMs ? { retryAfterMs: payload.retryAfterMs } : {}),
   });
 }
 
@@ -450,11 +489,33 @@ async function createServer() {
   );
 
   app.get('/api/health', (_req, res) => {
+    const cooldown = getGeminiQuotaCooldownInfo();
+    const configuredProviders = getConfiguredProviders();
+    const providerStatuses = getProviderStatuses();
     res.json({
       ok: true,
-      aiConfigured: Boolean(process.env.GEMINI_API_KEY && process.env.GEMINI_API_KEY.trim()),
-      freeFallbackAvailable: true,
+      aiConfigured: configuredProviders.length > 0,
+      configuredProviders,
+      providerStatuses,
+      offlineEngineAvailable: true,
+      geminiCooldownActive: cooldown.active,
+      geminiCooldownRemainingMs: cooldown.remainingMs,
+      allowedFreeModels: Array.from(ALLOWED_FREE_MODELS),
+      freeModels: FREE_MODEL_CATALOG,
+      providerOrder: FREE_PROVIDER_ORDER,
       defaultModel: DEFAULT_FREE_MODEL,
+    });
+  });
+
+  app.post('/api/ai/reset-cooldown', (_req, res) => {
+    clearAllProviderCooldowns();
+    const configuredProviders = getConfiguredProviders();
+    const providerStatuses = getProviderStatuses();
+    res.json({
+      ok: true,
+      aiConfigured: configuredProviders.length > 0,
+      configuredProviders,
+      providerStatuses,
     });
   });
 
@@ -670,10 +731,9 @@ ${buildDialogueDirectives(settings, Boolean(world.isMature))}
       res.json({
         opening: {
           ...parsed,
-          engineLabel:
-            result.provider === 'gemini'
-              ? `DYNAMIC OPENING · ${result.modelUsed.toUpperCase()}`
-              : 'DYNAMIC OPENING · FREE AI',
+          engineLabel: `DYNAMIC OPENING · ${buildEngineLabel(result.provider, result.modelUsed)}`,
+          provider: result.provider,
+          modelUsed: result.modelUsed,
         },
       });
     } catch (err) {
@@ -703,10 +763,7 @@ ${buildDialogueDirectives(settings, Boolean(world.isMature))}
         return res.status(502).json({ error: 'AI ไม่สามารถสร้างตอนต่อไปได้ กรุณาลองอีกครั้ง' });
       }
 
-      const engineLabel =
-        result.provider === 'gemini'
-          ? `GEMINI · ${result.modelUsed.toUpperCase()}`
-          : 'FREE AI · INTERACTIVE';
+      const engineLabel = buildEngineLabel(result.provider, result.modelUsed);
 
       res.json({
         turnResult: sanitizeServerTurnResult(
@@ -714,6 +771,8 @@ ${buildDialogueDirectives(settings, Boolean(world.isMature))}
           engineLabel,
           Number(ctx.session.tension) || 35,
         ),
+        provider: result.provider,
+        modelUsed: result.modelUsed,
       });
     } catch (err) {
       handleApiError(res, err, ac.signal);
@@ -740,7 +799,6 @@ ${buildDialogueDirectives(settings, Boolean(world.isMature))}
     };
 
     const mode = resolveFreeAiMode(ctx.settings?.freeAiMode);
-    const model = resolveFreeModel(ctx.settings?.geminiModel);
     const effectiveDepth = resolveAiThinkingDepth(ctx.settings?.aiThinkingDepth, 'medium');
 
     const finalizeTurnResult = (
@@ -749,118 +807,173 @@ ${buildDialogueDirectives(settings, Boolean(world.isMature))}
     ): Record<string, unknown> =>
       sanitizeServerTurnResult(parsed, engineLabel, Number(ctx.session.tension) || 35);
 
-    const runCommunityFallbackStream = async (shouldReset = false) => {
-      sendSse('status', {
-        stage: 'fallback',
-        provider: 'community',
-        reset: shouldReset,
-      });
-      const text = await callPollinationsText(
-        ctx.jsonSystemInstruction,
-        ctx.jsonPrompt,
-        true,
-        { maxRetries: 1, timeoutMs: 14000, signal: ac.signal },
-      );
-      const parsed = parseDelimitedTurnOutput(text);
-      if (!parsed || typeof parsed.narration !== 'string' || !parsed.narration.trim()) {
-        throw new Error('POLLINATIONS_INVALID_TURN_OUTPUT');
-      }
-      const narration = parsed.narration;
-      const chunkSize = 36;
-      for (let i = 0; i < narration.length; i += chunkSize) {
-        if (ac.signal.aborted || res.writableEnded) return;
-        sendSse('chunk', { text: narration.slice(i, i + chunkSize) });
-      }
-      sendSse('done', {
-        turnResult: finalizeTurnResult(parsed, 'FREE AI · STREAM'),
-      });
-    };
-
-    const runGeminiStreamOnce = async (
-      targetModel: string,
+    const runStreamAttemptOnce = async (
+      attempt: FreeModelAttempt,
       targetDepth: 'high' | 'medium' | 'low',
-      shouldResetFirst = false,
+      shouldResetFirst: boolean,
     ): Promise<{ emittedAny: boolean }> => {
-      const rawKey = process.env.GEMINI_API_KEY?.trim() || '';
-      if (!rawKey) {
-        throw new Error('MISSING_GEMINI_API_KEY');
-      }
-      if (mode === 'hybrid' && isGeminiTemporarilyBlocked(rawKey)) {
-        throw new Error('FREE_TIER_CACHED_BYPASS');
+      const apiKey = getProviderApiKey(attempt.provider);
+      if (!apiKey) {
+        throw new Error('MISSING_PROVIDER_API_KEY');
       }
 
-      if (shouldResetFirst) {
-        sendSse('status', {
-          stage: 'connecting',
-          provider: 'gemini',
-          reset: true,
-        });
-      }
+      sendSse('status', {
+        stage: attempt.isPrimary && !shouldResetFirst ? 'connecting' : 'fallback',
+        provider: attempt.provider,
+        model: attempt.model,
+        label: FREE_PROVIDER_SPECS[attempt.provider].shortName,
+        reset: shouldResetFirst,
+      });
 
-      const ai = getAiClient();
       const firstChunkMs =
-        targetDepth === 'high' ? 22000 : targetModel === 'gemini-3.1-flash-lite' ? 14000 : GEMINI_STREAM_FIRST_CHUNK_MS;
+        targetDepth === 'high' || attempt.spec.isReasoningModel
+          ? 24000
+          : attempt.model === 'gemini-3.1-flash-lite'
+            ? 14000
+            : STREAM_FIRST_CHUNK_MS;
       const totalMs =
-        targetDepth === 'high' ? 42000 : targetModel === 'gemini-3.1-flash-lite' ? 26000 : GEMINI_STREAM_TOTAL_MS;
+        targetDepth === 'high' || attempt.spec.isReasoningModel ? 52000 : STREAM_TOTAL_MS;
 
       const streamAc = new AbortController();
       const onExternalAbort = () => streamAc.abort(ac.signal.reason);
       ac.signal.addEventListener('abort', onExternalAbort, { once: true });
 
-      let receivedFirstChunk = false;
+      let receivedAnyChunk = false;
       let emittedLength = 0;
 
-      const firstChunkTimer = setTimeout(() => {
-        if (!receivedFirstChunk) {
-          streamAc.abort(new Error(`GEMINI_TIMEOUT_FIRST_CHUNK_${firstChunkMs}MS`));
-        }
-      }, firstChunkMs);
+      let idleTimer: ReturnType<typeof setTimeout> | null = null;
+      const armIdleTimer = (ms: number, code: string) => {
+        if (idleTimer) clearTimeout(idleTimer);
+        idleTimer = setTimeout(() => {
+          streamAc.abort(new Error(`${code}_${ms}MS`));
+        }, ms);
+      };
 
+      armIdleTimer(firstChunkMs, 'PROVIDER_TIMEOUT_FIRST_CHUNK');
       const totalTimer = setTimeout(() => {
-        streamAc.abort(new Error(`GEMINI_TIMEOUT_TOTAL_${totalMs}MS`));
+        streamAc.abort(new Error(`PROVIDER_TIMEOUT_TOTAL_${totalMs}MS`));
       }, totalMs);
 
       try {
-        const streamResp = await withTimeoutAndAbort(
-          () =>
-            ai.models.generateContentStream({
-              model: targetModel,
-              contents: ctx.streamPrompt,
-              config: {
-                systemInstruction: ctx.streamSystemInstruction,
-                thinkingConfig: {
-                  thinkingLevel: resolveThinkingLevel(targetModel, targetDepth),
-                },
-                abortSignal: streamAc.signal,
-              },
-            }),
-          firstChunkMs,
-          streamAc.signal,
-          'GEMINI_TIMEOUT',
-        );
-
         let rawAccumulated = '';
-        for await (const chunk of streamResp) {
-          if (streamAc.signal.aborted) {
-            throw streamAc.signal.reason instanceof Error
-              ? streamAc.signal.reason
-              : new Error('GEMINI_TIMEOUT_STREAM');
-          }
-          const delta = chunk.text || '';
-          if (!delta) continue;
+        let sentStreamingStage = false;
 
-          if (!receivedFirstChunk) {
-            receivedFirstChunk = true;
-            clearTimeout(firstChunkTimer);
-            sendSse('status', { stage: 'streaming', provider: 'gemini' });
-          }
-
+        const handleDelta = (delta: string) => {
+          if (!delta) return;
           rawAccumulated += delta;
           const { visibleNarration } = extractStreamableNarration(rawAccumulated);
           if (visibleNarration.length > emittedLength) {
+            if (!sentStreamingStage) {
+              sentStreamingStage = true;
+              sendSse('status', {
+                stage: 'streaming',
+                provider: attempt.provider,
+                model: attempt.model,
+                label: FREE_PROVIDER_SPECS[attempt.provider].shortName,
+              });
+            }
             sendSse('chunk', { text: visibleNarration.slice(emittedLength) });
             emittedLength = visibleNarration.length;
           }
+        };
+
+        if (attempt.provider === 'gemini') {
+          const ai = getAiClient();
+          const streamResp = await withTimeoutAndAbort(
+            () =>
+              ai.models.generateContentStream({
+                model: attempt.model,
+                contents: ctx.streamPrompt,
+                config: {
+                  systemInstruction: ctx.streamSystemInstruction,
+                  thinkingConfig: {
+                    thinkingLevel: resolveThinkingLevel(attempt.model, targetDepth),
+                  },
+                  abortSignal: streamAc.signal,
+                },
+              }),
+            firstChunkMs,
+            streamAc.signal,
+            'GEMINI_TIMEOUT',
+          );
+
+          for await (const chunk of streamResp) {
+            if (streamAc.signal.aborted) {
+              throw streamAc.signal.reason instanceof Error
+                ? streamAc.signal.reason
+                : new Error('GEMINI_TIMEOUT_STREAM');
+            }
+            receivedAnyChunk = true;
+            armIdleTimer(STREAM_IDLE_CHUNK_MS, 'GEMINI_TIMEOUT_IDLE');
+            handleDelta(chunk.text || '');
+          }
+        } else {
+          const endpoint = FREE_PROVIDER_SPECS[attempt.provider].endpoint;
+          const response = await withTimeoutAndAbort(
+            (reqSignal) =>
+              fetch(endpoint, {
+                method: 'POST',
+                headers: getOpenAiHeaders(attempt.provider, apiKey),
+                body: JSON.stringify({
+                  model: attempt.model,
+                  messages: buildOpenAiMessages(ctx.streamPrompt, ctx.streamSystemInstruction),
+                  temperature: 0.82,
+                  stream: true,
+                }),
+                signal: reqSignal,
+              }),
+            firstChunkMs,
+            streamAc.signal,
+            'PROVIDER_TIMEOUT',
+          );
+
+          if (!response.ok || !response.body) {
+            const errText = await response.text().catch(() => '');
+            throw new Error(`HTTP ${response.status}: ${errText.slice(0, 500)}`);
+          }
+
+          const reader = response.body.getReader();
+          const decoder = new TextDecoder('utf-8');
+          let sseBuffer = '';
+
+          try {
+            while (true) {
+              if (streamAc.signal.aborted) {
+                throw streamAc.signal.reason instanceof Error
+                  ? streamAc.signal.reason
+                  : new Error('PROVIDER_TIMEOUT_STREAM');
+              }
+              const { value, done } = await reader.read();
+              if (done) break;
+              receivedAnyChunk = true;
+              armIdleTimer(STREAM_IDLE_CHUNK_MS, 'PROVIDER_TIMEOUT_IDLE');
+
+              sseBuffer += decoder.decode(value, { stream: true });
+              const lines = sseBuffer.replace(/\r\n/g, '\n').split('\n');
+              sseBuffer = lines.pop() || '';
+              for (const line of lines) {
+                const trimmed = line.trim();
+                if (!trimmed || !trimmed.startsWith('data:')) continue;
+                const parsedDelta = extractOpenAiSseDelta(trimmed.slice(5));
+                if (parsedDelta.done) break;
+                if (parsedDelta.text) {
+                  handleDelta(parsedDelta.text);
+                }
+              }
+            }
+            if (sseBuffer.trim().startsWith('data:')) {
+              const parsedDelta = extractOpenAiSseDelta(sseBuffer.trim().slice(5));
+              if (parsedDelta.text) handleDelta(parsedDelta.text);
+            }
+          } finally {
+            try {
+              reader.releaseLock();
+            } catch {}
+          }
+        }
+
+        if (!receivedAnyChunk && !rawAccumulated.trim()) {
+          throw new Error('EMPTY_OR_INVALID_STREAM_OUTPUT');
         }
 
         const parsed = parseDelimitedTurnOutput(rawAccumulated);
@@ -873,14 +986,15 @@ ${buildDialogueDirectives(settings, Boolean(world.isMature))}
           sendSse('chunk', { text: fullNarration.slice(emittedLength) });
         }
 
+        const engineLabel = buildEngineLabel(attempt.provider, attempt.model);
         sendSse('done', {
-          turnResult: finalizeTurnResult(parsed, `GEMINI · ${targetModel.toUpperCase()}`),
+          turnResult: finalizeTurnResult(parsed, engineLabel),
+          provider: attempt.provider,
+          modelUsed: attempt.model,
         });
         return { emittedAny: emittedLength > 0 };
       } catch (err) {
-        if (isGeminiPermanentKeyError(err) && rawKey) {
-          markGeminiKeyBlocked(rawKey);
-        }
+        recordAttemptFailure(attempt, err, apiKey);
         const wrapped =
           streamAc.signal.aborted && !isClientAbortedError(err, ac.signal)
             ? streamAc.signal.reason instanceof Error
@@ -890,109 +1004,60 @@ ${buildDialogueDirectives(settings, Boolean(world.isMature))}
         (wrapped as { __emittedAny?: boolean }).__emittedAny = emittedLength > 0;
         throw wrapped;
       } finally {
-        clearTimeout(firstChunkTimer);
+        if (idleTimer) clearTimeout(idleTimer);
         clearTimeout(totalTimer);
         ac.signal.removeEventListener('abort', onExternalAbort);
       }
     };
 
-    const runGeminiStream = async (
-      targetModel: string,
-      targetDepth: 'high' | 'medium' | 'low',
-      shouldResetFirst = false,
-      maxTransientRetries = 1,
-    ): Promise<{ emittedAny: boolean }> => {
+    try {
+      if (mode === 'offline') {
+        throw new Error('OFFLINE_MODE_REQUESTED');
+      }
+      const configured = getConfiguredProviders();
+      if (configured.length === 0) {
+        throw new Error('NO_CONFIGURED_AI_PROVIDERS');
+      }
+
+      const attempts = buildFreeModelAttemptOrder({
+        mode,
+        preferredModel: ctx.settings?.geminiModel,
+      });
+      if (attempts.length === 0) {
+        throw new Error(mode === 'gemini' ? 'GEMINI_QUOTA_COOLDOWN_ACTIVE' : 'ALL_PROVIDERS_COOLDOWN');
+      }
+
+      let emittedFromPrevious = false;
       let lastErr: unknown;
-      for (let attempt = 0; attempt <= maxTransientRetries; attempt++) {
+
+      for (let i = 0; i < attempts.length; i += 1) {
+        const attempt = attempts[i];
+        const depthForAttempt =
+          attempt.provider === 'gemini' && attempt.model === 'gemini-3.1-flash-lite'
+            ? 'low'
+            : effectiveDepth;
+
         try {
-          return await runGeminiStreamOnce(
-            targetModel,
-            targetDepth,
-            attempt === 0 ? shouldResetFirst : false,
-          );
+          await runStreamAttemptOnce(attempt, depthForAttempt, emittedFromPrevious);
+          res.end();
+          return;
         } catch (err) {
           lastErr = err;
-          const emittedAny = Boolean((err as { __emittedAny?: boolean })?.__emittedAny);
-          if (
-            emittedAny ||
-            isClientAbortedError(err, ac.signal) ||
-            isGeminiPermanentKeyError(err) ||
-            !isTransientAiError(err) ||
-            attempt >= maxTransientRetries
-          ) {
+          if (isClientAbortedError(err, ac.signal)) {
             throw err;
           }
-          await sleepWithAbort(computeRetryDelayMs(attempt, 900, 250), ac.signal);
-        }
-      }
-      throw lastErr;
-    };
-
-    const runGeminiStreamWithFallback = async () => {
-      try {
-        return await runGeminiStream(model, effectiveDepth, false, 1);
-      } catch (err) {
-        if (
-          isClientAbortedError(err, ac.signal) ||
-          isGeminiPermanentKeyError(err) ||
-          model === 'gemini-3.1-flash-lite'
-        ) {
-          throw err;
-        }
-        const msg = err instanceof Error ? err.message : String(err || '');
-        if (msg === 'FREE_TIER_CACHED_BYPASS') {
-          throw err;
-        }
-        const emittedAny = Boolean((err as { __emittedAny?: boolean })?.__emittedAny);
-        console.log(
-          `[Novus Luminum Stream Secondary] Fallback to gemini-3.1-flash-lite (${formatAiErrorSummary(err)})`,
-        );
-        try {
-          return await runGeminiStream('gemini-3.1-flash-lite', 'low', emittedAny, 1);
-        } catch (secondaryErr) {
-          if (emittedAny && !(secondaryErr as { __emittedAny?: boolean })?.__emittedAny) {
-            (secondaryErr as { __emittedAny?: boolean }).__emittedAny = true;
+          emittedFromPrevious =
+            emittedFromPrevious || Boolean((err as { __emittedAny?: boolean })?.__emittedAny);
+          if (i < attempts.length - 1) {
+            console.log(
+              `[Novus Luminum Stream Failover] ${attempt.provider}/${attempt.model} -> ${attempts[i + 1].provider}/${attempts[i + 1].model} (${formatAiErrorSummary(err)})`,
+            );
+            continue;
           }
-          throw secondaryErr;
         }
       }
-    };
 
-    try {
-      sendSse('status', {
-        stage: 'connecting',
-        provider: mode === 'community' ? 'community' : 'gemini',
-      });
-
-      if (mode === 'community') {
-        await runCommunityFallbackStream(false);
-        return res.end();
-      }
-
-      if (mode === 'gemini') {
-        await runGeminiStreamWithFallback();
-        return res.end();
-      }
-
-      // Hybrid mode: stream Gemini first (with flash-lite fast secondary), seamlessly fail over to backup AI on error/timeout
-      try {
-        await runGeminiStreamWithFallback();
-      } catch (err) {
-        if (isClientAbortedError(err, ac.signal)) {
-          return res.end();
-        }
-        const msg = err instanceof Error ? err.message : String(err || '');
-        const emittedAny = Boolean((err as { __emittedAny?: boolean })?.__emittedAny);
-        if (msg === 'FREE_TIER_CACHED_BYPASS' || isGeminiFallbackEligibleError(err, ac.signal)) {
-          console.log(
-            `[Novus Luminum Stream Failover] Gemini -> Community AI (${formatAiErrorSummary(err)})`,
-          );
-          await runCommunityFallbackStream(emittedAny);
-        } else {
-          throw err;
-        }
-      }
-      res.end();
+      throw lastErr || new Error('ALL_PROVIDERS_COOLDOWN');
     } catch (err) {
       if (isClientAbortedError(err, ac.signal) || res.writableEnded) {
         if (!res.writableEnded) res.end();
@@ -1327,12 +1392,97 @@ Visual requirements:
     }
   });
 
+  app.post('/api/gemini/character-chat', async (req, res) => {
+    const ac = createRequestAbortController(res);
+    try {
+      const body = (req.body || {}) as Record<string, unknown>;
+      const worldTitle = String(body.worldTitle || 'Novus Luminum').slice(0, 120);
+      const character = (body.character || {}) as Record<string, unknown>;
+      const playerMessage = String(body.playerMessage || '').trim().slice(0, 800);
+      const recentChat = Array.isArray(body.recentChat)
+        ? (body.recentChat as Array<Record<string, unknown>>)
+        : [];
+      const worldTime = String(body.worldTime || '').slice(0, 120);
+      const location = String(body.location || '').slice(0, 120);
+      const settings = (body.settings || {}) as Record<string, unknown>;
+
+      if (!character.name || !playerMessage) {
+        return res.status(400).json({ error: 'ข้อมูลตัวละครหรือข้อความไม่ครบถ้วน' });
+      }
+
+      const memories = Array.isArray(character.memories)
+        ? (character.memories as string[]).slice(0, 6).join('\n- ')
+        : 'เพิ่งเริ่มรู้จักกัน';
+      const facts = Array.isArray(character.knowledgeFacts)
+        ? (character.knowledgeFacts as string[]).slice(0, 5).join('\n- ')
+        : 'ข้อมูลเบื้องต้น';
+      const historyLines = recentChat
+        .slice(-6)
+        .map((m) => `${m.sender === 'player' ? 'ผู้เล่น' : String(character.name)}: ${String(m.text || '').slice(0, 240)}`)
+        .join('\n');
+
+      const prompt = `คุณกำลังสวมบทบาทเป็น "${character.name}" (${character.role || 'ตัวละคร'}) ในโลก "${worldTitle}" เพื่อคุยตัวต่อตัวกับผู้เล่นใน Character Mode
+ข้อมูลตัวละคร (ยึดถือความจำและขอบเขตความรู้ตามนี้เท่านั้น ห้ามรู้เหตุการณ์ที่ไม่ได้เห็นหรือได้ยิน):
+- บุคลิก/ค่านิยม: ${Array.isArray(character.traits) ? (character.traits as string[]).join(', ') : 'สมจริง'} | เป้าหมาย: ${String(character.shortTermGoal || '')}
+- โทนเสียงบังคับ (Voice Tone): ${getVoiceToneDirective(character.voiceTone)}
+- เวลา/สถานที่ปัจจุบัน: ${worldTime} ณ ${location} | กิจกรรมที่ทำอยู่: ${String(character.currentActivity || 'สังเกตการณ์')}
+- ความทรงจำที่มีร่วมกับผู้เล่น/เหตุการณ์ที่เห็น:
+- ${memories}
+- ข่าวลือ/ข้อเท็จจริงที่รู้:
+- ${facts}
+
+บทสนทนาล่าสุด:
+${historyLines || '(เพิ่งเริ่มบทสนทนา)'}
+
+ผู้เล่นพูดว่า: "${playerMessage}"
+
+กติกา:
+- ตอบเป็นภาษาไทยในมุมมองของ ${character.name} เท่านั้น ใช้ *...* สำหรับท่าทาง และ "..." สำหรับคำพูด
+- ห้ามควบคุมความคิดหรือการกระทำของผู้เล่น
+- ตอบเป็น JSON เท่านั้น:
+{
+  "reply": "คำตอบและท่าทางของตัวละคร",
+  "emotion": "blush|warm|angry|action|shock|sad|smirk|mystery|neutral",
+  "trustDelta": 1,
+  "respectDelta": 1,
+  "suspicionDelta": 0,
+  "memorySummary": "สรุปสั้นๆ 1 ประโยคถ้าบทสนทนานี้น่าจดจำ หรือค่าว่าง"
+}`;
+
+      const result = await generateFreeAiText({
+        settings: { ...settings, aiThinkingDepth: 'fast' },
+        depth: 'low',
+        prompt,
+        jsonMode: true,
+        signal: ac.signal,
+      });
+      const parsed = extractJsonObject(result.text);
+      if (!parsed || typeof parsed.reply !== 'string' || !parsed.reply.trim()) {
+        return res.status(502).json({ error: 'ไม่สามารถสร้างบทสนทนาของตัวละครได้' });
+      }
+      res.json({
+        reply: String(parsed.reply).trim(),
+        emotion: ALLOWED_EMOTION_KEYS.has(String(parsed.emotion || '').toLowerCase())
+          ? String(parsed.emotion).toLowerCase()
+          : 'neutral',
+        trustDelta: Math.max(-5, Math.min(5, Number(parsed.trustDelta) || 0)),
+        respectDelta: Math.max(-5, Math.min(5, Number(parsed.respectDelta) || 0)),
+        suspicionDelta: Math.max(-5, Math.min(5, Number(parsed.suspicionDelta) || 0)),
+        memorySummary: typeof parsed.memorySummary === 'string' ? parsed.memorySummary.trim().slice(0, 160) : '',
+        model: result.modelUsed,
+      });
+    } catch (err) {
+      handleApiError(res, err, ac.signal);
+    }
+  });
+
   const isProd = process.env.NODE_ENV === 'production';
   if (!isProd) {
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
       server: {
         middlewareMode: true,
+        allowedHosts: true,
         hmr: false,
         ws: false,
       },

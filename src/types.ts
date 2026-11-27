@@ -1,3 +1,9 @@
+import type {
+  PortraitAnimationSettings,
+  PortraitManifest,
+  PortraitProfileId,
+} from './utils/portraitAnimation/types';
+
 export type GenderOption = 'ชาย' | 'หญิง' | 'ไม่ระบุ';
 
 export type EmotionKey =
@@ -15,7 +21,14 @@ export type InputMode = 'ic' | 'ooc';
 
 export type WorkspaceTab = 'history' | 'discover' | 'play' | 'settings';
 
-export type StoryTab = 'stage' | 'character' | 'map' | 'economy_politics' | 'achievements';
+export type StoryTab =
+  | 'stage'
+  | 'character'
+  | 'character_mode'
+  | 'map'
+  | 'economy_politics'
+  | 'world_events'
+  | 'achievements';
 
 export type PlayViewMode = 'stage' | 'novel' | 'manga' | 'feed';
 
@@ -53,7 +66,7 @@ export type ProseLength = 'concise' | 'balanced' | 'rich';
 
 export type ThemeMode = 'luminum' | 'emerald' | 'gold';
 
-export type FreeAiMode = 'hybrid' | 'gemini' | 'community';
+export type FreeAiMode = 'auto' | 'gemini' | 'offline';
 
 export type AiThinkingDepth = 'fast' | 'balanced' | 'deep';
 
@@ -166,6 +179,8 @@ export interface ProtagonistConfig {
   currentEmotion?: EmotionKey;
   voiceTone?: VoiceToneId;
   portraitUrl?: string;
+  portraitManifest?: PortraitManifest;
+  animationProfileId?: PortraitProfileId;
 }
 
 export interface CompanionConfig {
@@ -177,6 +192,8 @@ export interface CompanionConfig {
   initialMood: string;
   voiceTone?: VoiceToneId;
   portraitUrl?: string;
+  portraitManifest?: PortraitManifest;
+  animationProfileId?: PortraitProfileId;
 }
 
 export interface WorldMeter {
@@ -243,6 +260,35 @@ export interface AchievementEntry {
   isDynamic?: boolean;
 }
 
+export interface CustomCivilizationConfig {
+  id: string;
+  name: string;
+  culture: string;
+  religion: string;
+  governance: string;
+  description: string;
+}
+
+export interface CustomFactionConfig {
+  id: string;
+  name: string;
+  ideology: string;
+  leaderName: string;
+  territory: string;
+}
+
+export interface CustomWorldLocationConfig {
+  name: string;
+  type: 'hub' | 'danger' | 'mystery' | 'sanctuary';
+  description: string;
+}
+
+export interface CustomWorldQuestConfig {
+  title: string;
+  description: string;
+  category?: QuestCategory;
+}
+
 export interface WorldConfig {
   id: string;
   title: string;
@@ -270,6 +316,23 @@ export interface WorldConfig {
   initialSuggestions: SuggestedActionInput[];
   worldMeters?: WorldMeter[];
   endingDefinitions?: EndingDefinition[];
+  civilizations?: CustomCivilizationConfig[];
+  customFactions?: CustomFactionConfig[];
+  customRaces?: Array<{
+    name: string;
+    category?: string;
+    summary: string;
+    traits?: string[];
+    racialBonuses?: string;
+    culturalNotes?: string;
+  }>;
+  socialSystem?: string;
+  lawSystem?: string;
+  economicSystem?: string;
+  religionAndCulture?: string;
+  protagonistBackground?: string;
+  customLocations?: CustomWorldLocationConfig[];
+  customQuests?: CustomWorldQuestConfig[];
 }
 
 export type NpcStance = 'พันธมิตร' | 'คู่แข่ง' | 'คนรัก' | 'น่าสงสัย' | 'เป็นกลาง';
@@ -295,6 +358,86 @@ export interface NpcKnowledgeProfile {
   knowledgePercent: number;
 }
 
+export type WorldTimeOfDay = 'dawn' | 'morning' | 'afternoon' | 'evening' | 'night';
+
+export type WorldSeason = 'spring' | 'summer' | 'autumn' | 'winter';
+
+export type WorldWeather = 'clear' | 'cloudy' | 'rain' | 'storm' | 'fog' | 'snow';
+
+export interface WorldClockState {
+  year: number;
+  month: number;
+  day: number;
+  weekdayIndex: number;
+  hour: number;
+  minute: number;
+  timeOfDay: WorldTimeOfDay;
+  season: WorldSeason;
+  weather: WorldWeather;
+  regionalOffsets?: Record<string, number>;
+  totalMinutesElapsed: number;
+}
+
+export type FactStatus = 'established_fact' | 'rumor' | 'assumption';
+
+export interface RelationshipDimensions {
+  trust: number; // 0-100
+  respect: number; // 0-100
+  fear: number; // 0-100
+  friendship: number; // 0-100
+  romanticInterest: number; // 0-100
+  loyalty: number; // 0-100
+  suspicion: number; // 0-100
+  rivalry: number; // 0-100
+}
+
+export interface NpcScheduleSlot {
+  timeOfDay: WorldTimeOfDay;
+  locationNodeId?: string;
+  subLocationId?: string;
+  locationLabel?: string;
+  activity: string;
+  summary: string;
+}
+
+export interface NpcToNpcRelation {
+  targetCharId: string;
+  targetName: string;
+  attitude: 'ally' | 'friend' | 'neutral' | 'rival' | 'hostile' | 'respectful' | 'suspicious';
+  affinity: number; // 0-100
+  trust: number; // 0-100
+  rivalry: number; // 0-100
+  friendship: number; // 0-100
+  lastInteractionTime?: string;
+  summary: string;
+}
+
+export type CharacterMemoryCategory = 'short_term' | 'long_term' | 'emotional' | 'social';
+
+export interface CharacterMemoryEntry {
+  id: string;
+  summary: string;
+  involvedCharacters: string[];
+  location: string;
+  worldTime: string;
+  turn: number;
+  importance: number; // 1-10
+  emotionalImpact: number; // -10 to +10
+  category: CharacterMemoryCategory;
+  permanent: boolean;
+  witnessed: boolean;
+  factStatus: FactStatus;
+}
+
+export interface CharacterKnowledgeFact {
+  id: string;
+  fact: string;
+  factStatus: FactStatus;
+  source: string;
+  learnedAtTurn: number;
+  worldTime: string;
+}
+
 export interface CastMember {
   id: string;
   name: string;
@@ -313,11 +456,93 @@ export interface CastMember {
   secret?: string;
   voiceTone?: VoiceToneId;
   portraitUrl?: string;
+  portraitManifest?: PortraitManifest;
+  animationProfileId?: PortraitProfileId;
   stats?: RpgStats;
   skills?: Array<{ name: string; description: string }>;
   personalityTraits?: string[];
   backstory?: string;
   knowledgeProfile?: NpcKnowledgeProfile;
+  importance?: 'major' | 'minor' | 'background';
+  goals?: {
+    shortTerm: string;
+    longTerm: string;
+  };
+  motivations?: string[];
+  fears?: string[];
+  personalValues?: string[];
+  pastExperiences?: string[];
+  dailySchedule?: NpcScheduleSlot[];
+  currentActivity?: string;
+  currentPlan?: string;
+  currentLocationNodeId?: string;
+  currentSubLocationId?: string;
+  residenceNodeId?: string;
+  affiliationFactionId?: string;
+  occupation?: string;
+  relationshipDimensions?: RelationshipDimensions;
+  opinionAboutPlayer?: string;
+  npcRelationships?: Record<string, NpcToNpcRelation>;
+  characterMemories?: CharacterMemoryEntry[];
+  knowledgeFacts?: CharacterKnowledgeFact[];
+}
+
+export type WorldEventCategory =
+  | 'political'
+  | 'economic'
+  | 'military'
+  | 'disaster'
+  | 'social'
+  | 'criminal'
+  | 'religious'
+  | 'technological'
+  | 'magical'
+  | 'personal_npc'
+  | 'environmental'
+  | 'diplomatic';
+
+export interface WorldEventLedgerEntry {
+  id: string;
+  title: string;
+  summary: string;
+  category: WorldEventCategory;
+  severity: 'minor' | 'moderate' | 'major' | 'critical';
+  turn: number;
+  worldTime: string;
+  location: string;
+  involvedFactions: string[];
+  involvedCharacters: string[];
+  consequences: string[];
+  isRumor?: boolean;
+  resolved?: boolean;
+}
+
+export interface ConsequenceFlag {
+  key: string;
+  label: string;
+  value: string | boolean | number;
+  originTurn: number;
+  originEvent: string;
+  category: WorldEventCategory | 'story';
+}
+
+export interface StoryBranchRecord {
+  id: string;
+  turn: number;
+  choiceSummary: string;
+  consequences: string[];
+  category: string;
+}
+
+export interface CharacterChatMessage {
+  id: string;
+  characterId: string;
+  sender: 'player' | 'npc';
+  text: string;
+  emotion: EmotionKey;
+  worldTime: string;
+  timestamp: string;
+  memoryCreated?: string;
 }
 
 export interface RpgStats {
@@ -632,6 +857,10 @@ export interface TurnSnapshot {
   politics?: PoliticsState;
   achievements?: AchievementEntry[];
   affinityHistory?: AffinityLogEntry[];
+  worldClock?: WorldClockState;
+  worldEventLedger?: WorldEventLedgerEntry[];
+  consequenceFlags?: ConsequenceFlag[];
+  storyBranches?: StoryBranchRecord[];
   suggestedActions: SuggestedActionItem[];
 }
 
@@ -688,6 +917,11 @@ export interface SessionState {
   turnSnapshots: TurnSnapshot[];
   affinityHistory: AffinityLogEntry[];
   suggestedActions: SuggestedActionItem[];
+  worldClock?: WorldClockState;
+  worldEventLedger?: WorldEventLedgerEntry[];
+  consequenceFlags?: ConsequenceFlag[];
+  storyBranches?: StoryBranchRecord[];
+  characterChats?: Record<string, CharacterChatMessage[]>;
 }
 
 export interface PlayHistoryItem {
@@ -716,7 +950,7 @@ export interface PlayHistoryItem {
 export interface AppSettings {
   aiEnabled: boolean;
   freeAiMode: FreeAiMode;
-  geminiModel: 'gemini-4-hydrogen' | 'gemini-3.1-flash-lite';
+  geminiModel: string;
   aiThinkingDepth: AiThinkingDepth;
   proseLength: ProseLength;
   dramaIntensity: 'grounded' | 'dramatic' | 'intense';
@@ -729,6 +963,8 @@ export interface AppSettings {
   typewriterEnabled: boolean;
   sfxEnabled: boolean;
   ambientEnabled: boolean;
+  animationsEnabled: boolean;
+  portraitAnimation: PortraitAnimationSettings;
 }
 
 export interface StudioCredits {
@@ -940,6 +1176,20 @@ export interface TurnResult {
     dangerLevel?: number;
     realmId?: string;
     iconKey?: MapIconKey;
+  } | null;
+  worldTimeAdvanceMinutes?: number;
+  consequenceUpdates?: Array<{
+    key: string;
+    label: string;
+    value: string | boolean | number;
+    category?: WorldEventCategory | 'story';
+  }>;
+  worldEventTriggered?: {
+    title: string;
+    summary: string;
+    category: WorldEventCategory;
+    severity?: 'minor' | 'moderate' | 'major' | 'critical';
+    consequences?: string[];
   } | null;
   suggestedActions: SuggestedActionInput[];
   engineLabel: string;

@@ -51,3 +51,24 @@ test('parseDelimitedTurnOutput preserves prose and recovers metadata from slight
   assert.equal(parsed.tension, 62);
   assert.equal((parsed.rpgDelta as Record<string, unknown>)?.xpDelta, 25);
 });
+
+test('extractStreamableNarration and parseDelimitedTurnOutput suppress <think> reasoning blocks cleanly', () => {
+  const unclosedThink = '<think>กำลังวางแผนเหตุการณ์...';
+  const streaming1 = extractStreamableNarration(unclosedThink);
+  assert.equal(streaming1.visibleNarration, '');
+
+  const partialTag = '<thi';
+  assert.equal(extractStreamableNarration(partialTag).visibleNarration, '');
+
+  const completedThinkAndProse =
+    '<think>คิดจบแล้ว</think>\n*สายลมพัดผ่านยอดตึก*\n"ไปกันเถอะ"\n---STATE_JSON---\n{"emotion":"action","tension":50}';
+  const streaming2 = extractStreamableNarration(completedThinkAndProse);
+  assert.equal(streaming2.delimiterDetected, true);
+  assert.equal(streaming2.visibleNarration, '*สายลมพัดผ่านยอดตึก*\n"ไปกันเถอะ"');
+
+  const parsed = parseDelimitedTurnOutput(completedThinkAndProse);
+  assert.ok(parsed);
+  assert.doesNotMatch(String(parsed.narration), /คิดจบแล้ว/);
+  assert.equal(parsed.emotion, 'action');
+  assert.equal(parsed.tension, 50);
+});

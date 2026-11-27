@@ -290,6 +290,13 @@
   }
 }
 
+:root[data-animations="off"] *,
+:root[data-animations="off"] *::before,
+:root[data-animations="off"] *::after {
+  animation: none !important;
+  transition-duration: 0.01ms !important;
+}
+
 ::-webkit-scrollbar {
   width: 6px;
   height: 6px;

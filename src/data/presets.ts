@@ -91,7 +91,7 @@ export const OPENING_SCENARIO_SEEDS: string[] = [
 
 export const DEFAULT_SETTINGS: AppSettings = {
   aiEnabled: true,
-  freeAiMode: 'hybrid',
+  freeAiMode: 'auto',
   geminiModel: 'gemini-4-hydrogen',
   aiThinkingDepth: 'balanced',
   proseLength: 'balanced',
@@ -105,6 +105,18 @@ export const DEFAULT_SETTINGS: AppSettings = {
   typewriterEnabled: true,
   sfxEnabled: true,
   ambientEnabled: false,
+  animationsEnabled: true,
+  portraitAnimation: {
+    enabled: true,
+    quality: 'normal',
+    eyeBlinking: true,
+    hairPhysics: true,
+    breathing: true,
+    headMovement: true,
+    speakingAnimation: true,
+    expressionAnimations: true,
+    reducedMotion: false,
+  },
 };
 
 export const EMOTION_PROFILES: Record<EmotionKey, EmotionProfile> = {

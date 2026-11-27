@@ -11,6 +11,33 @@ export function resolveAiThinkingDepth(
 }
 
 /**
+ * Strips `<think>...</think>` reasoning blocks emitted by reasoning models
+ * (such as DeepSeek R1 or Qwen 3). When `suppressUnclosed` is true (streaming),
+ * any incomplete trailing `<think>...` section is also held back so internal reasoning
+ * never leaks into the visible story prose.
+ */
+export function stripThinkingBlocks(raw: string, suppressUnclosed = false): string {
+  if (!raw) return '';
+  let cleaned = raw.replace(/<think>[\s\S]*?<\/think>/gi, '');
+  if (suppressUnclosed) {
+    const openIdx = cleaned.search(/<think>/i);
+    if (openIdx !== -1) {
+      cleaned = cleaned.slice(0, openIdx);
+    } else {
+      const thinkTag = '<think>';
+      const maxCheck = Math.min(cleaned.length, thinkTag.length - 1);
+      for (let len = maxCheck; len >= 1; len -= 1) {
+        if (cleaned.toLowerCase().endsWith(thinkTag.slice(0, len))) {
+          cleaned = cleaned.slice(0, cleaned.length - len);
+          break;
+        }
+      }
+    }
+  }
+  return cleaned.trimStart();
+}
+
+/**
  * Attempts lightweight structural repair on a truncated or trailing-comma JSON object string
  * (common when free/community AI streams hit output limits inside ---STATE_JSON---).
  */
@@ -83,7 +110,7 @@ export function repairTruncatedJsonObject(raw: string): string | null {
 
 export function extractJsonObject(raw: string): Record<string, unknown> | null {
   if (!raw) return null;
-  const trimmed = raw
+  const trimmed = stripThinkingBlocks(raw)
     .trim()
     .replace(/^```(?:json)?\s*/i, '')
     .replace(/\s*```$/i, '')
@@ -182,18 +209,23 @@ export function extractStreamableNarration(accumulatedRaw: string): {
     return { visibleNarration: '', delimiterDetected: false };
   }
 
-  const trimmedStart = accumulatedRaw.trimStart();
+  const sanitizedRaw = stripThinkingBlocks(accumulatedRaw, true);
+  if (!sanitizedRaw) {
+    return { visibleNarration: '', delimiterDetected: false };
+  }
+
+  const trimmedStart = sanitizedRaw.trimStart();
   if (trimmedStart.startsWith('{') || trimmedStart.startsWith('```')) {
     return {
-      visibleNarration: extractPartialJsonNarration(accumulatedRaw),
+      visibleNarration: extractPartialJsonNarration(sanitizedRaw),
       delimiterDetected: false,
     };
   }
 
-  const delimiterIdx = accumulatedRaw.indexOf(TURN_STATE_DELIMITER);
+  const delimiterIdx = sanitizedRaw.indexOf(TURN_STATE_DELIMITER);
   if (delimiterIdx !== -1) {
     return {
-      visibleNarration: accumulatedRaw.slice(0, delimiterIdx).trimEnd(),
+      visibleNarration: sanitizedRaw.slice(0, delimiterIdx).trimEnd(),
       delimiterDetected: true,
     };
   }
@@ -203,18 +235,18 @@ export function extractStreamableNarration(accumulatedRaw: string): {
   let holdBackChars = 0;
 
   for (const token of candidates) {
-    const maxCheck = Math.min(accumulatedRaw.length, token.length - 1);
+    const maxCheck = Math.min(sanitizedRaw.length, token.length - 1);
     for (let len = maxCheck; len >= 1; len -= 1) {
-      if (accumulatedRaw.endsWith(token.slice(0, len))) {
+      if (sanitizedRaw.endsWith(token.slice(0, len))) {
         holdBackChars = Math.max(holdBackChars, len);
         break;
       }
     }
   }
 
-  const safeEnd = accumulatedRaw.length - holdBackChars;
+  const safeEnd = sanitizedRaw.length - holdBackChars;
   return {
-    visibleNarration: safeEnd > 0 ? accumulatedRaw.slice(0, safeEnd) : '',
+    visibleNarration: safeEnd > 0 ? sanitizedRaw.slice(0, safeEnd) : '',
     delimiterDetected: false,
   };
 }
@@ -224,12 +256,13 @@ export function extractStreamableNarration(accumulatedRaw: string): {
  * or pure JSON turn output (`{ "narration": "...", ... }`).
  */
 export function parseDelimitedTurnOutput(raw: string): Record<string, unknown> | null {
-  if (!raw || !raw.trim()) return null;
+  const withoutThink = stripThinkingBlocks(raw);
+  if (!withoutThink || !withoutThink.trim()) return null;
 
-  const delimiterMatch = raw.match(/---\s*STATE_JSON\s*---/i);
+  const delimiterMatch = withoutThink.match(/---\s*STATE_JSON\s*---/i);
   if (delimiterMatch && delimiterMatch.index !== undefined) {
-    const prosePart = raw.slice(0, delimiterMatch.index).trim();
-    const metaPart = raw
+    const prosePart = withoutThink.slice(0, delimiterMatch.index).trim();
+    const metaPart = withoutThink
       .slice(delimiterMatch.index + delimiterMatch[0].length)
       .trim();
     const meta = extractJsonObject(metaPart) || {};
@@ -242,13 +275,13 @@ export function parseDelimitedTurnOutput(raw: string): Record<string, unknown> |
     };
   }
 
-  const jsonParsed = extractJsonObject(raw);
+  const jsonParsed = extractJsonObject(withoutThink);
   if (jsonParsed && typeof jsonParsed.narration === 'string' && jsonParsed.narration.trim()) {
     return jsonParsed;
   }
 
   // Graceful fallback if the stream finished pure Thai prose without delimiter/JSON
-  const cleaned = raw.trim();
+  const cleaned = withoutThink.trim();
   if (
     cleaned.length >= 20 &&
     !/^\s*[{[<]/.test(cleaned) &&

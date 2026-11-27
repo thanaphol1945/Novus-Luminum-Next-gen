@@ -20,11 +20,17 @@ import { EMOTION_PROFILES } from '../data/presets';
 import { soundEngine } from '../utils/audioEngine';
 import { resolveSceneBackdrop } from '../utils/storyEngine';
 import { getVoiceToneProfile } from '../utils/voiceTone';
+import {
+  getClockThemeLighting,
+  getTimeOfDayLabelThai,
+  getWeatherLabelThai,
+} from '../utils/worldClock/worldClock';
 import type {
   FloatingStatPopup,
   SessionState,
   StoryMessage,
 } from '../types';
+import type { PortraitAnimationSettings } from '../utils/portraitAnimation/types';
 import { AnimePortrait } from './AnimePortrait';
 
 interface VisualNovelStageProps {
@@ -35,6 +41,8 @@ interface VisualNovelStageProps {
   typewriterEnabled: boolean;
   sfxEnabled: boolean;
   ambientEnabled: boolean;
+  animationsEnabled?: boolean;
+  portraitAnimationSettings?: PortraitAnimationSettings;
   floatingPopups?: FloatingStatPopup[];
   isPaintingPortrait?: boolean;
   isPaintingScene?: boolean;
@@ -67,6 +75,8 @@ export const VisualNovelStage: React.FC<VisualNovelStageProps> = ({
   typewriterEnabled,
   sfxEnabled,
   ambientEnabled,
+  animationsEnabled = true,
+  portraitAnimationSettings,
   floatingPopups = [],
   isPaintingPortrait = false,
   isPaintingScene = false,
@@ -183,12 +193,14 @@ export const VisualNovelStage: React.FC<VisualNovelStageProps> = ({
   const tensionLabel =
     session.tension >= 75 ? 'วิกฤต' : session.tension >= 45 ? 'ตึงเครียด' : 'สงบ';
   const stageShakeClass =
+    animationsEnabled &&
     isLatestScene &&
     (activeMsg?.emotion === 'angry' ||
       activeMsg?.emotion === 'action' ||
       activeMsg?.emotion === 'shock')
       ? 'animate-nl-emotion-shake'
       : '';
+  const clockLighting = session.worldClock ? getClockThemeLighting(session.worldClock) : null;
 
   return (
     <div className="space-y-3">
@@ -207,6 +219,12 @@ export const VisualNovelStage: React.FC<VisualNovelStageProps> = ({
             referrerPolicy="no-referrer"
             className="absolute inset-0 w-full h-full object-cover"
           />
+          {clockLighting && (
+            <div
+              aria-hidden="true"
+              className={`pointer-events-none absolute inset-0 bg-gradient-to-b ${clockLighting.overlayClass} transition-colors duration-500`}
+            />
+          )}
           <div className="absolute inset-0 bg-gradient-to-t from-[var(--nl-bg)] via-[var(--nl-bg)]/60 to-black/45" />
 
           {/* Top Stage HUD */}
@@ -218,6 +236,14 @@ export const VisualNovelStage: React.FC<VisualNovelStageProps> = ({
                 </span>
                 <span aria-hidden="true">·</span>
                 <span>{session.location}</span>
+                {session.worldClock && (
+                  <>
+                    <span aria-hidden="true">·</span>
+                    <span className="text-sky-200">
+                      {getTimeOfDayLabelThai(session.worldClock.timeOfDay)} · {getWeatherLabelThai(session.worldClock.weather)}
+                    </span>
+                  </>
+                )}
               </div>
               <div className="text-xs text-slate-300">
                 เป้าหมาย: <span className="text-white">{session.objective}</span>
@@ -287,6 +313,7 @@ export const VisualNovelStage: React.FC<VisualNovelStageProps> = ({
             <div className="flex items-end gap-4">
               <AnimePortrait
                 size="lg"
+                characterId={targetPortraitKey}
                 name={primaryCast ? primaryCast.name : session.world.protagonist.name}
                 appearance={
                   primaryCast ? primaryCast.appearance : session.world.protagonist.appearance
@@ -294,6 +321,9 @@ export const VisualNovelStage: React.FC<VisualNovelStageProps> = ({
                 role={primaryCast ? primaryCast.role : session.world.protagonist.role}
                 gender={primaryCast ? primaryCast.gender : session.world.protagonist.gender}
                 mood={session.mood}
+                personality={
+                  primaryCast ? primaryCast.stance : session.world.protagonist.persona
+                }
                 genre={session.world.genre}
                 voiceTone={
                   primaryCast ? primaryCast.voiceTone : session.world.protagonist.voiceTone
@@ -301,8 +331,23 @@ export const VisualNovelStage: React.FC<VisualNovelStageProps> = ({
                 portraitUrl={
                   primaryCast ? primaryCast.portraitUrl : session.world.protagonist.portraitUrl
                 }
+                portraitManifest={
+                  primaryCast
+                    ? primaryCast.portraitManifest
+                    : session.world.protagonist.portraitManifest
+                }
+                animationProfileId={
+                  primaryCast
+                    ? primaryCast.animationProfileId
+                    : session.world.protagonist.animationProfileId
+                }
+                portraitAnimation={portraitAnimationSettings}
                 emotionKey={persistentEmotion}
-                animatedLoop={true}
+                animatedLoop={animationsEnabled}
+                isSpeaking={
+                  Boolean(activeMsg && speakingMsgId === activeMsg.id) || isTypingActive
+                }
+                isThinking={isBusy}
                 tension={session.tension}
                 affinity={primaryCast?.affinity}
                 relationshipTier={primaryCast?.relationshipTier}

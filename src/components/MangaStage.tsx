@@ -14,6 +14,7 @@ import { EMOTION_PROFILES } from '../data/presets';
 import { parseStoryIntoMangaPanels } from '../utils/gameSystems';
 import { resolveSceneBackdrop } from '../utils/storyEngine';
 import type { SessionState, StoryMessage } from '../types';
+import type { PortraitAnimationSettings } from '../utils/portraitAnimation/types';
 import { AnimePortrait } from './AnimePortrait';
 
 interface MangaStageProps {
@@ -21,6 +22,8 @@ interface MangaStageProps {
   portraitImages: Record<string, string>;
   speakingMsgId: string | null;
   isBusy: boolean;
+  animationsEnabled?: boolean;
+  portraitAnimationSettings?: PortraitAnimationSettings;
   isStreaming?: boolean;
   streamingText?: string;
   streamStatusLabel?: string;
@@ -37,6 +40,8 @@ export const MangaStage: React.FC<MangaStageProps> = ({
   portraitImages,
   speakingMsgId,
   isBusy,
+  animationsEnabled = true,
+  portraitAnimationSettings,
   isStreaming = false,
   streamingText = '',
   streamStatusLabel = '',
@@ -228,6 +233,7 @@ export const MangaStage: React.FC<MangaStageProps> = ({
                   <div className={`shrink-0 ${monochromeInk ? 'grayscale contrast-125' : ''}`}>
                     <AnimePortrait
                       size="sm"
+                      characterId={primaryCast ? primaryCast.id : 'protagonist'}
                       name={speakerName}
                       appearance={
                         primaryCast ? primaryCast.appearance : session.world.protagonist.appearance
@@ -242,6 +248,19 @@ export const MangaStage: React.FC<MangaStageProps> = ({
                       portraitUrl={
                         primaryCast ? primaryCast.portraitUrl : session.world.protagonist.portraitUrl
                       }
+                      portraitManifest={
+                        primaryCast
+                          ? primaryCast.portraitManifest
+                          : session.world.protagonist.portraitManifest
+                      }
+                      animationProfileId={
+                        primaryCast
+                          ? primaryCast.animationProfileId
+                          : session.world.protagonist.animationProfileId
+                      }
+                      portraitAnimation={portraitAnimationSettings}
+                      animatedLoop={animationsEnabled}
+                      isSpeaking={Boolean(activeMsg && speakingMsgId === activeMsg.id)}
                       emotionKey={emotion.key}
                       customImageUrl={
                         portraitImages[primaryCast ? primaryCast.id : 'protagonist']

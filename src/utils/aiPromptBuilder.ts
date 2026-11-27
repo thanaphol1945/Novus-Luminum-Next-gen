@@ -172,6 +172,14 @@ export function buildTurnPromptContext(body: Record<string, unknown>): TurnPromp
   const matureMode = Boolean(session.matureMode || world.isMature);
   const dungeonMindEnabled = Boolean(settings.dungeonMindEnabled);
 
+  const worldClock = (session.worldClock || null) as Record<string, unknown> | null;
+  const worldEvents = Array.isArray(session.worldEventLedger)
+    ? (session.worldEventLedger as Array<Record<string, unknown>>)
+    : [];
+  const consequenceFlags = Array.isArray(session.consequenceFlags)
+    ? (session.consequenceFlags as Array<Record<string, unknown>>)
+    : [];
+
   const castSummary =
     cast.length > 0
       ? cast
@@ -191,7 +199,16 @@ export function buildTurnPromptContext(body: Record<string, unknown>): TurnPromp
               ? (rawKnownFields as string[]).join(',')
               : 'name,appearance';
             const secretText = c.secret ? ` | ลับ:${truncateText(c.secret, 80)}` : '';
-            return `- ${c.name} (${c.gender || 'ไม่ระบุ'}|${c.raceName || 'Human'}|${truncateText(c.role, 45)}${c.stance ? `|${c.stance}` : ''}) | Voice:${toneKey} | Emotion:${c.currentEmotion || 'neutral'}(${c.mood}) | Aff:${c.affinity ?? 35}/100(${c.relationshipTier || 'เริ่มสังเกต'}) | รู้แล้ว:[${knownFields}]${secretText}${notes ? ` | จำ:${truncateText(notes, 90)}` : ''}`;
+            const goals = c.goals as Record<string, unknown> | undefined;
+            const goalText = goals?.shortTerm ? ` | เป้าหมาย:${truncateText(goals.shortTerm, 55)}` : '';
+            const activityText = c.currentActivity ? ` | กำลัง:${truncateText(c.currentActivity, 45)}` : '';
+            const facts = Array.isArray(c.knowledgeFacts)
+              ? (c.knowledgeFacts as Array<Record<string, unknown>>)
+                  .slice(-3)
+                  .map((kf) => `${kf.factStatus === 'rumor' ? '[ข่าวลือ]' : '[เห็นเอง]'}${truncateText(kf.fact, 45)}`)
+                  .join(';')
+              : '';
+            return `- ${c.name} (${c.gender || 'ไม่ระบุ'}|${c.raceName || 'Human'}|${truncateText(c.role, 45)}${c.stance ? `|${c.stance}` : ''}) | Voice:${toneKey} | Emotion:${c.currentEmotion || 'neutral'}(${c.mood}) | Aff:${c.affinity ?? 35}/100(${c.relationshipTier || 'เริ่มสังเกต'}) | รู้แล้ว:[${knownFields}]${goalText}${activityText}${secretText}${notes ? ` | จำ:${truncateText(notes, 90)}` : ''}${facts ? ` | ข้อเท็จจริงที่รู้:${facts}` : ''}`;
           })
           .join('\n')
       : '(ฉายเดี่ยว — สร้าง NPC ใหม่ใน newCharacters พร้อม hidden profile + initialKnownFields:["name","appearance"] ได้เมื่อพบตัวละครใหม่)';
@@ -317,19 +334,43 @@ export function buildTurnPromptContext(body: Record<string, unknown>): TurnPromp
         .join(', ')
     : '';
 
-  const baseDirectorContext = `คุณคือผู้กำกับอนิเมะ RPG ของ "Novus Luminum"
+  const clockSummary = worldClock
+    ? `ปี ${worldClock.year || 1} เดือน ${worldClock.month || 1} วันที่ ${worldClock.day || 1} เวลา ${String(worldClock.hour ?? 9).padStart(2, '0')}:${String(worldClock.minute ?? 0).padStart(2, '0')} (${worldClock.timeOfDay || 'morning'}, ฤดู ${worldClock.season || 'spring'}, อากาศ ${worldClock.weather || 'clear'})`
+    : 'เช้าวันที่ 1';
+
+  const eventsSummary =
+    worldEvents.length > 0
+      ? worldEvents
+          .slice(0, 4)
+          .map((e) => `- [${e.category}] ${truncateText(e.title, 70)}: ${truncateText(e.summary, 90)}`)
+          .join('\n')
+      : '(ยังไม่มีเหตุการณ์ใหญ่)';
+
+  const flagsSummary =
+    consequenceFlags.length > 0
+      ? consequenceFlags
+          .slice(-6)
+          .map((f) => `${f.label || f.key}=${String(f.value)}`)
+          .join(', ')
+      : '(ไม่มี)';
+
+  const baseDirectorContext = `คุณคือผู้กำกับอนิเมะ RPG ของ "Novus Luminum" (Living World Sandbox)
 โลก: ${world.title} (${world.genre || ''}) | กฎ: ${truncateText(world.worldRules || 'สมเหตุสมผล', 180)} | ขอบเขต: ${truncateText(world.worldBoundaries || world.worldRules || '', 180)} | พลัง: ${truncateText(world.powerSystem || '', 140)}
+เวลาและอากาศโลก: ${clockSummary}
 เผ่าพันธุ์ที่รู้จัก: ${racesSummary}
 ฉาก: ${session.location} | ${mapSummary} | ARC ${session.arcNumber || 1} EP.${session.episodeNumber || 1} (T.${session.turnsInEpisode || 1})
 เป้าหมาย: ${session.objective}
 ไอเทม(${currentItemsCount}/${maxInvSlots}): ${Array.isArray(session.items) && session.items.length ? (session.items as string[]).join(', ') : 'ไม่มี'}
 เศรษฐกิจ: ${economySummary} | การเมือง: ${politicsSummary}
+เหตุการณ์โลก (World Event Ledger):
+${eventsSummary}
+ผลพวงที่เกิดขึ้นแล้ว (Consequence Flags): ${flagsSummary}
 ตัวติดตามโลก:
 ${metersSummary}
 RPG:
 ${rpgSummary}
 ตัวเอก: ${pro.name} (${pro.gender || 'ไม่ระบุ'}|${pro.raceName || 'Human'}) | อารมณ์:${session.protagonistEmotion || 'neutral'} | บทบาท:${pro.role} | นิสัย:${proTraitsList || pro.persona || 'รอการก่อตัว'}${tendencyLine ? ` [${tendencyLine}]` : ''} | Voice:${String(pro.voiceTone || 'neutral')}
-ตัวละคร:
+ตัวละคร (Living NPCs):
 ${castSummary}
 ความจำระยะยาว: EP Archive: ${episodeArchiveSummary} | Anchors: ${anchorSummary}
 ไทม์ไลน์ล่าสุด: ${memories.slice(-12).map((m) => truncateText(m, 90)).join(' / ') || 'เริ่มต้น'}
@@ -337,7 +378,10 @@ Lore: ${loreSummary}
 
 กติกา:
 ${buildDialogueDirectives(settings, matureMode)}
-- Open-End ต่อเนื่อง ห้ามตัดจบเรื่อง
+- Open-End Sandbox & Anti-Railroading (สำคัญสูงสุด):
+  * ห้ามเขียนบรรยายความคิด คำพูด การตัดสินใจ หรืออารมณ์แทนตัวเอก (ผู้เล่น) เด็ดขาด บรรยายเฉพาะผลลัพธ์ของโลกและปฏิกิริยาของ NPC เท่านั้น
+  * ห้ามบังคับผู้เล่นเข้าสู่เส้นทางผู้กล้าหรือภารกิจหลัก ผู้เล่นมีอิสระสวมบทบาทเป็นพ่อค้า ขุนนาง ชาวบ้าน นักสืบ หรือเลือกเมินเฉยต่อเหตุการณ์ใดๆ ก็ได้
+  * NPC ต้องรู้เฉพาะสิ่งที่อยู่ในสถานที่เดียวกันหรือได้ยินข่าวลือมาเท่านั้น ห้ามให้ NPC รู้ความลับที่ผู้เล่นทำลับหลัง
 - ฟื้นฟู HP/MP (regenerationSource): ห้ามเพิ่ม hpDelta/mpDelta ฟรี เว้นแต่ผู้เล่นสั่งพัก/นอน/สมาธิ/ใช้น้ำยา/เวทย์ในแชท พร้อมระบุ regenerationSource
 - พัฒนา Stat หลังใช้งาน: ส่ง statMasteryGains ([{stat,amount:5-35,reason}]) + xpDelta (10-45) เมื่อใช้พลัง/ทักษะ
 - นิสัยตัวเอก Dynamic: ส่ง protagonistTraitShifts ([{label,description,delta:10-25,tendency:"bold|cautious|empathetic|cunning|curious",reason}]) เมื่อเห็นบุคลิกชัด

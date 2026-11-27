@@ -1,5 +1,6 @@
 import React, { useMemo, useRef, useState } from 'react';
 import {
+  Copy,
   Download,
   Heart,
   Play,
@@ -12,6 +13,7 @@ import {
   Upload,
 } from 'lucide-react';
 import { SCENE_BACKDROPS, TROPE_CATEGORIES } from '../data/presets';
+import { validateStoryCardJson } from '../services/storage/storageManager';
 import { resolveSceneBackdrop } from '../utils/storyEngine';
 import { resolveCharacterAnimePortrait } from '../utils/voiceTone';
 import type { ContentFilterMode, StoryCardFile, TropeCategory, WorldConfig } from '../types';
@@ -28,6 +30,7 @@ interface DiscoverViewProps {
   onOpenAchievementsGallery: () => void;
   onPlayWorld: (world: WorldConfig) => void;
   onCustomizeWorld: (world: WorldConfig) => void;
+  onDuplicateWorld?: (world: WorldConfig) => void;
   onDeleteWorld: (worldId: string) => void;
   onCreateNew: () => void;
   onImportStoryCard: (world: WorldConfig) => void;
@@ -46,6 +49,7 @@ export const DiscoverView: React.FC<DiscoverViewProps> = ({
   onOpenAchievementsGallery,
   onPlayWorld,
   onCustomizeWorld,
+  onDuplicateWorld,
   onDeleteWorld,
   onCreateNew,
   onImportStoryCard,
@@ -106,17 +110,15 @@ export const DiscoverView: React.FC<DiscoverViewProps> = ({
     reader.onload = () => {
       try {
         const parsed = JSON.parse(String(reader.result));
-        const worldData: WorldConfig | null =
-          parsed?.type === 'novus-luminum-story-card' && parsed?.world
-            ? parsed.world
-            : parsed?.title && parsed?.protagonist
-              ? parsed
-              : null;
-
-        if (!worldData) {
-          throw new Error('Invalid story card format');
+        const validation = validateStoryCardJson(parsed);
+        if (!validation.ok || !validation.world) {
+          onToast(
+            validation.error || 'ไฟล์ Story Card ไม่ถูกต้อง กรุณาเลือกไฟล์ .json ที่ส่งออกจากสตูดิโอ',
+            'error',
+          );
+          return;
         }
-
+        const worldData = validation.world;
         const imported: WorldConfig = {
           ...worldData,
           id: `card-${Date.now()}`,
@@ -374,14 +376,27 @@ export const DiscoverView: React.FC<DiscoverViewProps> = ({
                         type="button"
                         onClick={() => onCustomizeWorld(world)}
                         title="ปรับแต่งก่อนเล่น"
+                        aria-label={`ปรับแต่ง ${world.title}`}
                         className="p-2 rounded-lg text-slate-400 hover:text-white hover:bg-white/5 transition-colors"
                       >
                         <SlidersHorizontal className="w-4 h-4" />
                       </button>
+                      {onDuplicateWorld && (
+                        <button
+                          type="button"
+                          onClick={() => onDuplicateWorld(world)}
+                          title="ทำสำเนาโลกนี้เก็บไว้แก้ไข"
+                          aria-label={`ทำสำเนา ${world.title}`}
+                          className="p-2 rounded-lg text-slate-400 hover:text-emerald-300 hover:bg-white/5 transition-colors"
+                        >
+                          <Copy className="w-4 h-4" />
+                        </button>
+                      )}
                       <button
                         type="button"
                         onClick={() => handleExportStoryCard(world)}
                         title="ส่งออกเป็น Story Card (.json)"
+                        aria-label={`ส่งออก ${world.title}`}
                         className="p-2 rounded-lg text-slate-400 hover:text-[#38bdf8] hover:bg-white/5 transition-colors"
                       >
                         <Download className="w-4 h-4" />

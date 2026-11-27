@@ -1,22 +1,37 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { Expand, Heart, Paintbrush, Pause, Play, Upload, Volume2, X } from 'lucide-react';
+import { Expand, Heart, Layers, Paintbrush, Pause, Play, Upload, Volume2, X } from 'lucide-react';
 import { EMOTION_PROFILES } from '../data/presets';
 import type { EmotionKey, VoiceToneId } from '../types';
+import {
+  DEFAULT_PORTRAIT_ANIMATION_SETTINGS,
+  createShowcaseLayeredManifest,
+  normalizePortraitAnimationSettings,
+} from '../utils/portraitAnimation/manifestRegistry';
+import type {
+  PortraitAnimationSettings,
+  PortraitManifest,
+  PortraitProfileId,
+} from '../utils/portraitAnimation/types';
 import { getVoiceToneProfile, resolveCharacterAnimePortrait } from '../utils/voiceTone';
-import { Live2DPortraitCanvas } from './Live2DPortraitCanvas';
+import { LivingPortrait } from './portrait/LivingPortrait';
 
 const AFFINITY_MILESTONES = [50, 75, 90] as const;
 
 interface AnimePortraitProps {
+  characterId?: string;
   name: string;
   appearance?: string;
   role?: string;
   gender?: string;
   mood?: string;
+  personality?: string;
   genre?: string;
   voiceTone?: VoiceToneId;
   portraitUrl?: string;
+  portraitManifest?: PortraitManifest | null;
+  animationProfileId?: PortraitProfileId;
+  portraitAnimation?: PortraitAnimationSettings;
   emotionKey?: EmotionKey;
   tension?: number;
   customImageUrl?: string;
@@ -26,6 +41,9 @@ interface AnimePortraitProps {
   milestoneEvent?: { milestone: number | null; tier: string; key: number } | null;
   shakeTrigger?: string | number;
   isPainting?: boolean;
+  isSpeaking?: boolean;
+  isThinking?: boolean;
+  isSleeping?: boolean;
   allowLightbox?: boolean;
   animatedLoop?: boolean;
   onAiPaint?: () => void;
@@ -198,14 +216,19 @@ const EmotionLoopCanvas: React.FC<{
 };
 
 export const AnimePortrait: React.FC<AnimePortraitProps> = ({
+  characterId,
   name,
   appearance = '',
   role = '',
   gender = '',
   mood = '',
+  personality = '',
   genre = '',
   voiceTone,
   portraitUrl,
+  portraitManifest = null,
+  animationProfileId,
+  portraitAnimation,
   emotionKey = 'neutral',
   tension = 25,
   customImageUrl,
@@ -215,6 +238,9 @@ export const AnimePortrait: React.FC<AnimePortraitProps> = ({
   milestoneEvent = null,
   shakeTrigger,
   isPainting = false,
+  isSpeaking = false,
+  isThinking = false,
+  isSleeping = false,
   allowLightbox = true,
   animatedLoop = true,
   onAiPaint,
@@ -231,9 +257,9 @@ export const AnimePortrait: React.FC<AnimePortraitProps> = ({
   } | null>(null);
   const [lightboxOpen, setLightboxOpen] = useState(false);
   const [lightboxMotionEnabled, setLightboxMotionEnabled] = useState(true);
+  const [lightboxLayeredDemo, setLightboxLayeredDemo] = useState(false);
+  const [lightboxSpeakingTest, setLightboxSpeakingTest] = useState(false);
   const [fallbackTier, setFallbackTier] = useState(0);
-  const [live2dReady, setLive2dReady] = useState(false);
-  const [lightboxLive2dReady, setLightboxLive2dReady] = useState(false);
   const [prefersReducedMotion, setPrefersReducedMotion] = useState(false);
   const pointerRef = useRef({ x: 0, y: 0, active: false });
   const lightboxPointerRef = useRef({ x: 0, y: 0, active: false });
@@ -249,25 +275,19 @@ export const AnimePortrait: React.FC<AnimePortraitProps> = ({
 
   useEffect(() => {
     setFallbackTier(0);
-    setLive2dReady(false);
-    setLightboxLive2dReady(false);
   }, [name, customImageUrl, portraitUrl, gender, role, appearance]);
-
-  useEffect(() => {
-    setLive2dReady(false);
-    setLightboxLive2dReady(false);
-  }, [fallbackTier]);
 
   useEffect(() => {
     if (!lightboxOpen) return;
     setLightboxMotionEnabled(true);
-    setLightboxLive2dReady(false);
+    setLightboxLayeredDemo(Boolean(portraitManifest));
+    setLightboxSpeakingTest(false);
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') setLightboxOpen(false);
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [lightboxOpen]);
+  }, [lightboxOpen, portraitManifest]);
 
   useEffect(() => {
     if (milestoneEvent && milestoneEvent.key !== lastExternalKeyRef.current) {
@@ -390,8 +410,54 @@ export const AnimePortrait: React.FC<AnimePortraitProps> = ({
   const isShock = emotionKey === 'shock';
   const isSad = emotionKey === 'sad';
 
-  const useLive2DMesh = animatedLoop && size !== 'sm' && !prefersReducedMotion;
-  const lightboxLive2dActive = animatedLoop && lightboxMotionEnabled && !prefersReducedMotion;
+  const resolvedCharacterId = characterId || uid;
+  const baseAnimSettings = useMemo(
+    () =>
+      normalizePortraitAnimationSettings(
+        portraitAnimation || DEFAULT_PORTRAIT_ANIMATION_SETTINGS,
+        animatedLoop,
+      ),
+    [portraitAnimation, animatedLoop],
+  );
+
+  const inlineAnimSettings: PortraitAnimationSettings = useMemo(
+    () => ({
+      ...baseAnimSettings,
+      enabled: baseAnimSettings.enabled && animatedLoop && size !== 'sm',
+    }),
+    [baseAnimSettings, animatedLoop, size],
+  );
+
+  const lightboxAnimSettings: PortraitAnimationSettings = useMemo(
+    () => ({
+      ...baseAnimSettings,
+      enabled: baseAnimSettings.enabled && animatedLoop && lightboxMotionEnabled,
+    }),
+    [baseAnimSettings, animatedLoop, lightboxMotionEnabled],
+  );
+
+  const showcaseManifest = useMemo(
+    () =>
+      createShowcaseLayeredManifest({
+        characterId: resolvedCharacterId,
+        accentHex: emotion.accentHex,
+        role,
+        personality: personality || mood,
+      }),
+    [resolvedCharacterId, emotion.accentHex, role, personality, mood],
+  );
+
+  const motionActive =
+    inlineAnimSettings.enabled &&
+    inlineAnimSettings.quality !== 'off' &&
+    !inlineAnimSettings.reducedMotion &&
+    !prefersReducedMotion;
+
+  const lightboxMotionActive =
+    lightboxAnimSettings.enabled &&
+    lightboxAnimSettings.quality !== 'off' &&
+    !lightboxAnimSettings.reducedMotion &&
+    !prefersReducedMotion;
 
   const updatePointerCoords = (
     targetRef: React.MutableRefObject<{ x: number; y: number; active: boolean }>,
@@ -435,32 +501,28 @@ export const AnimePortrait: React.FC<AnimePortraitProps> = ({
 
   const portraitFrameContent = (
     <>
-      <img
-        src={effectiveSrc}
+      <LivingPortrait
+        characterId={resolvedCharacterId}
+        imageSrc={effectiveSrc}
         alt={`Anime portrait of ${name}`}
-        referrerPolicy="no-referrer"
-        onError={() => setFallbackTier((prev) => Math.min(2, prev + 1))}
-        className={`w-full h-full object-cover object-top transition-opacity duration-200 ${
-          useLive2DMesh && live2dReady ? 'opacity-0' : 'opacity-100'
-        }`}
+        portraitManifest={portraitManifest}
+        profileId={animationProfileId}
+        emotionKey={emotionKey}
+        mood={mood}
+        role={role}
+        personality={personality}
+        voiceTone={voiceTone}
+        isSpeaking={isSpeaking}
+        isThinking={isThinking}
+        isSleeping={isSleeping}
+        pointerRef={pointerRef}
+        settings={inlineAnimSettings}
+        onImageError={() => setFallbackTier((prev) => Math.min(2, prev + 1))}
       />
-      {useLive2DMesh && (
-        <Live2DPortraitCanvas
-          imageSrc={effectiveSrc}
-          alt={`Animated Live2D portrait of ${name}`}
-          emotionKey={emotionKey}
-          tension={tension}
-          enabled={useLive2DMesh}
-          pointerRef={pointerRef}
-          className="absolute inset-0 w-full h-full"
-          onFirstFrameReady={() => setLive2dReady(true)}
-          onImageError={() => setFallbackTier((prev) => Math.min(2, prev + 1))}
-        />
-      )}
       <EmotionLoopCanvas
         emotionKey={emotionKey}
         accentHex={emotion.accentHex}
-        enabled={useLive2DMesh}
+        enabled={motionActive}
       />
       {/* Dynamic anime mood rim lighting & bottom vignette */}
       <div
@@ -571,8 +633,8 @@ export const AnimePortrait: React.FC<AnimePortraitProps> = ({
           <div
             className={frameBoxClass}
             style={frameBoxStyle}
-            onPointerMove={useLive2DMesh ? (e) => updatePointerCoords(pointerRef, e) : undefined}
-            onPointerLeave={useLive2DMesh ? () => resetPointerCoords(pointerRef) : undefined}
+            onPointerMove={motionActive ? (e) => updatePointerCoords(pointerRef, e) : undefined}
+            onPointerLeave={motionActive ? () => resetPointerCoords(pointerRef) : undefined}
           >
             {portraitFrameContent}
           </div>
@@ -660,58 +722,84 @@ export const AnimePortrait: React.FC<AnimePortraitProps> = ({
                 onPointerMove={(e) => updatePointerCoords(lightboxPointerRef, e)}
                 onPointerLeave={() => resetPointerCoords(lightboxPointerRef)}
               >
-                <img
-                  src={effectiveSrc}
+                <LivingPortrait
+                  characterId={`${resolvedCharacterId}-lightbox`}
+                  imageSrc={effectiveSrc}
                   alt={`Full anime portrait of ${name}`}
-                  referrerPolicy="no-referrer"
-                  className={`w-full h-full object-cover object-top transition-opacity duration-200 ${
-                    lightboxLive2dActive && lightboxLive2dReady ? 'opacity-0' : 'opacity-100'
-                  }`}
+                  portraitManifest={
+                    portraitManifest || (lightboxLayeredDemo ? showcaseManifest : null)
+                  }
+                  profileId={animationProfileId}
+                  emotionKey={emotionKey}
+                  mood={mood}
+                  role={role}
+                  personality={personality}
+                  voiceTone={voiceTone}
+                  isSpeaking={isSpeaking || lightboxSpeakingTest}
+                  isThinking={isThinking}
+                  isSleeping={isSleeping}
+                  pointerRef={lightboxPointerRef}
+                  settings={lightboxAnimSettings}
                 />
-                {lightboxLive2dActive && (
-                  <Live2DPortraitCanvas
-                    imageSrc={effectiveSrc}
-                    alt={`Animated Live2D showcase of ${name}`}
-                    emotionKey={emotionKey}
-                    tension={tension}
-                    enabled={lightboxLive2dActive}
-                    pointerRef={lightboxPointerRef}
-                    className="absolute inset-0 w-full h-full"
-                    onFirstFrameReady={() => setLightboxLive2dReady(true)}
-                  />
-                )}
                 <EmotionLoopCanvas
                   emotionKey={emotionKey}
                   accentHex={emotion.accentHex}
-                  enabled={lightboxLive2dActive}
+                  enabled={lightboxMotionActive}
                 />
                 <div
                   aria-hidden="true"
                   className="pointer-events-none absolute inset-0"
                   style={{ background: rimBackground }}
                 />
-                {animatedLoop && !prefersReducedMotion && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setLightboxLive2dReady(false);
-                      setLightboxMotionEnabled((prev) => !prev);
-                    }}
-                    className="absolute top-3 left-3 z-10 inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-black/70 hover:bg-black/90 border border-white/20 text-xs font-medium text-white whitespace-nowrap shrink-0 transition-colors cursor-pointer"
-                  >
-                    {lightboxMotionEnabled ? (
-                      <>
-                        <Pause className="w-3.5 h-3.5 shrink-0" />
-                        <span>หยุดภาพนิ่ง</span>
-                      </>
-                    ) : (
-                      <>
-                        <Play className="w-3.5 h-3.5 shrink-0" />
-                        <span>เล่นแอนิเมชัน</span>
-                      </>
-                    )}
-                  </button>
-                )}
+                <div className="absolute top-3 left-3 z-10 flex flex-wrap items-center gap-1.5">
+                  {animatedLoop && !prefersReducedMotion && (
+                    <button
+                      type="button"
+                      onClick={() => setLightboxMotionEnabled((prev) => !prev)}
+                      className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-black/70 hover:bg-black/90 border border-white/20 text-xs font-medium text-white whitespace-nowrap shrink-0 transition-colors cursor-pointer"
+                    >
+                      {lightboxMotionEnabled ? (
+                        <>
+                          <Pause className="w-3.5 h-3.5 shrink-0" />
+                          <span>หยุดภาพนิ่ง</span>
+                        </>
+                      ) : (
+                        <>
+                          <Play className="w-3.5 h-3.5 shrink-0" />
+                          <span>เล่นแอนิเมชัน</span>
+                        </>
+                      )}
+                    </button>
+                  )}
+                  {!portraitManifest && (
+                    <button
+                      type="button"
+                      onClick={() => setLightboxLayeredDemo((prev) => !prev)}
+                      className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl border text-xs font-medium whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
+                        lightboxLayeredDemo
+                          ? 'bg-[var(--nl-accent)]/85 border-[var(--nl-secondary)]/60 text-white'
+                          : 'bg-black/70 hover:bg-black/90 border-white/20 text-slate-200'
+                      }`}
+                    >
+                      <Layers className="w-3.5 h-3.5 shrink-0" />
+                      <span>{lightboxLayeredDemo ? 'Layered 2D Demo' : 'ลอง Layered 2D'}</span>
+                    </button>
+                  )}
+                  {(portraitManifest || lightboxLayeredDemo) && (
+                    <button
+                      type="button"
+                      onClick={() => setLightboxSpeakingTest((prev) => !prev)}
+                      className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl border text-xs font-medium whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
+                        lightboxSpeakingTest
+                          ? 'bg-emerald-500/80 border-emerald-200/70 text-slate-950'
+                          : 'bg-black/70 hover:bg-black/90 border-white/20 text-slate-200'
+                      }`}
+                    >
+                      <Volume2 className="w-3.5 h-3.5 shrink-0" />
+                      <span>{lightboxSpeakingTest ? 'หยุดพูด' : 'ทดสอบขยับปาก'}</span>
+                    </button>
+                  )}
+                </div>
                 <button
                   type="button"
                   onClick={() => setLightboxOpen(false)}

@@ -31,6 +31,10 @@ interface EconomyPoliticsPanelProps {
     actionType: 'patronage' | 'negotiate' | 'intel_leak' | 'repeal_edict',
     edictId?: string,
   ) => void;
+  onTriggerPoliticalIncident?: (
+    kind: 'assassination' | 'treaty' | 'scandal',
+    targetFactionId?: string,
+  ) => void;
 }
 
 const METER_COLORS: Record<string, string> = {
@@ -47,6 +51,7 @@ export const EconomyPoliticsPanel: React.FC<EconomyPoliticsPanelProps> = ({
   onInvest,
   onBuyBag,
   onPoliticalAction,
+  onTriggerPoliticalIncident,
 }) => {
   const [enterpriseName, setEnterpriseName] = useState('');
   const [investAmount, setInvestAmount] = useState(40);
@@ -555,6 +560,44 @@ export const EconomyPoliticsPanel: React.FC<EconomyPoliticsPanelProps> = ({
                     </div>
                   );
                 })}
+              </div>
+            </div>
+          )}
+
+          {onTriggerPoliticalIncident && politics.factions.length > 0 && (
+            <div className="space-y-2.5 pt-3 border-t border-white/10">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="text-xs font-semibold text-white">
+                  จำลองวิกฤตการณ์และเหตุการณ์พลิกผันทางการเมือง (Consequence Cascade)
+                </div>
+                <span className="text-[11px] text-slate-400">
+                  ส่งผลต่อเนื่องต่อผู้นำฝ่าย เสถียรภาพ ภาษี ราคาสินค้า เควส และข่าวลือ NPC
+                </span>
+              </div>
+              <div className="flex flex-wrap gap-2">
+                <button
+                  type="button"
+                  onClick={() =>
+                    onTriggerPoliticalIncident('assassination', politics.factions[0]?.id)
+                  }
+                  className="min-h-[38px] rounded-xl border border-rose-400/35 bg-rose-500/15 px-3 py-1.5 text-xs font-medium text-rose-200 hover:bg-rose-500/25"
+                >
+                  เหตุลอบสังหารผู้นำ {politics.factions[0]?.name}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onTriggerPoliticalIncident('scandal', politics.factions[0]?.id)}
+                  className="min-h-[38px] rounded-xl border border-amber-400/35 bg-amber-500/15 px-3 py-1.5 text-xs font-medium text-amber-200 hover:bg-amber-500/25"
+                >
+                  ข่าวฉาวราชสำนัก / สภา
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onTriggerPoliticalIncident('treaty', politics.factions[0]?.id)}
+                  className="min-h-[38px] rounded-xl border border-emerald-400/35 bg-emerald-500/15 px-3 py-1.5 text-xs font-medium text-emerald-200 hover:bg-emerald-500/25"
+                >
+                  สนธิสัญญาสันติภาพการค้า
+                </button>
               </div>
             </div>
           )}

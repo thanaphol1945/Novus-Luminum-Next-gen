@@ -45,6 +45,12 @@ import type {
   WorldConfig,
   WorldMapState,
 } from '../types';
+import {
+  createInitialWorldClock,
+  formatWorldClockThai,
+  getTimeOfDayLabelThai,
+} from './worldClock/worldClock';
+import { enrichCastMember, initializeNpcToNpcRelationships } from './npcSimulation/npcEngine';
 
 export function getRelationshipTier(affinity: number, recentEmotion?: EmotionKey): string {
   const clamped = Math.max(0, Math.min(100, affinity));
@@ -482,6 +488,10 @@ export function createSnapshot(session: SessionState, messageIndex: number): Tur
       : undefined,
     achievements: (session.achievements || []).map((a) => ({ ...a })),
     affinityHistory: (session.affinityHistory || []).map((entry) => ({ ...entry })),
+    worldClock: session.worldClock ? { ...session.worldClock } : undefined,
+    worldEventLedger: (session.worldEventLedger || []).map((e) => ({ ...e })),
+    consequenceFlags: (session.consequenceFlags || []).map((f) => ({ ...f })),
+    storyBranches: (session.storyBranches || []).map((b) => ({ ...b })),
     suggestedActions: Array.isArray(session.suggestedActions)
       ? session.suggestedActions.map((s) => ({ ...s }))
       : [],
@@ -541,7 +551,89 @@ export function createInitialSession(world: WorldConfig): SessionState {
   const activeRealm = realms.find((r) => r.id === activeNode?.realmId) || realms[0] || null;
   const economy = recalculateEconomyNetWorth(rawEconomy, politics, activeNode, activeSub, activeRealm);
 
-  const initialCast: CastMember[] = comp
+  const initialClock = createInitialWorldClock(normalizedWorld);
+  const worldTimeLabel = formatWorldClockThai(initialClock);
+
+  // Merge custom factions / locations / quests / races from World Creator if provided
+  if (Array.isArray(normalizedWorld.customFactions) && normalizedWorld.customFactions.length > 0) {
+    const customFactions = normalizedWorld.customFactions.map((cf, idx) => ({
+      id: cf.id || `fac-custom-${idx + 1}`,
+      name: cf.name,
+      ideology: cf.ideology || 'ผลประโยชน์และระเบียบใหม่',
+      powerShare: Math.max(15, Math.floor(100 / Math.max(2, normalizedWorld.customFactions!.length))),
+      playerStanding: 0,
+      diplomaticStatus: 'Neutral' as const,
+      leaderName: cf.leaderName || 'ผู้นำฝ่าย',
+      controlledRealms: realms[0] ? [realms[0].id] : [],
+      colorHex: ['#7c5cff', '#38bdf8', '#f59e0b', '#10b981'][idx % 4],
+    }));
+    politics.factions = customFactions;
+  }
+
+  if (Array.isArray(normalizedWorld.customLocations) && normalizedWorld.customLocations.length > 0) {
+    const baseNodesCount = nodes.length;
+    normalizedWorld.customLocations.forEach((loc, idx) => {
+      if (!loc.name?.trim()) return;
+      const nodeId = `node-custom-${idx + 1}`;
+      const coords = computeAutoNodeCoordinates(nodes);
+      nodes.push({
+        id: nodeId,
+        name: loc.name.trim(),
+        type: loc.type || 'hub',
+        x: coords.x,
+        y: coords.y,
+        connectedTo: [nodes[0]?.id || 'node-start'],
+        sceneKey: inferSceneKeyForLocation(loc.name, loc.type, normalizedWorld),
+        description: loc.description || `พื้นที่สำคัญใน ${normalizedWorld.title}`,
+        dangerLevel: loc.type === 'danger' ? 4 : 2,
+        realmId: realms[0]?.id,
+        visitCount: 0,
+      });
+      if (nodes[0] && !nodes[0].connectedTo.includes(nodeId)) {
+        nodes[0].connectedTo.push(nodeId);
+      }
+      void baseNodesCount;
+    });
+  }
+
+  if (Array.isArray(normalizedWorld.customQuests) && normalizedWorld.customQuests.length > 0) {
+    normalizedWorld.customQuests.forEach((cq, idx) => {
+      if (!cq.title?.trim()) return;
+      initialRpg.quests.push({
+        id: `quest-custom-${idx + 1}`,
+        title: cq.title.trim(),
+        status: 'active',
+        category: cq.category || 'personal',
+        description: cq.description || 'เป้าหมายที่กำหนดไว้ในโลกนี้',
+        milestones: [{ id: `ms-c-${idx}`, label: 'เริ่มต้นดำเนินการ', done: false }],
+        progressPercent: 0,
+        originTurn: 1,
+      });
+    });
+  }
+
+  if (Array.isArray(normalizedWorld.customRaces) && normalizedWorld.customRaces.length > 0) {
+    normalizedWorld.customRaces.forEach((cr, idx) => {
+      if (!cr.name?.trim()) return;
+      if (!initialRaces.some((r) => r.name.toLowerCase() === cr.name.trim().toLowerCase())) {
+        initialRaces.push({
+          id: `race-custom-${idx + 1}`,
+          name: cr.name.trim(),
+          category: cr.category || 'Custom Lineage',
+          summary: cr.summary || 'เผ่าพันธุ์ท้องถิ่นของโลกนี้',
+          traits: cr.traits || ['เอกลักษณ์เฉพาะถิ่น'],
+          racialBonuses: cr.racialBonuses || 'พัฒนาตามประสบการณ์',
+          culturalNotes: cr.culturalNotes || 'มีวัฒนธรรมเฉพาะตัว',
+          discoverySource: 'innate',
+          discoveryDetail: 'กำหนดขึ้นตอนสร้างโลก',
+          discoveredAtTurn: 1,
+          knowledgeDepth: 2,
+        });
+      }
+    });
+  }
+
+  const rawInitialCast: CastMember[] = comp
     ? [
         generateNpcFullProfile({
           id: 'primary-companion',
@@ -570,6 +662,18 @@ export function createInitialSession(world: WorldConfig): SessionState {
         }),
       ]
     : [];
+
+  const initialCast = initializeNpcToNpcRelationships(
+    rawInitialCast.map((member) =>
+      enrichCastMember(member, {
+        mapNodes: nodes,
+        factions: politics.factions,
+        currentNodeId: 'node-start',
+        timeOfDay: initialClock.timeOfDay,
+        worldTimeLabel,
+      }),
+    ),
+  );
 
   const fallbackSuggestions: SuggestedActionItem[] = [
     buildEmotionalSuggestion(
@@ -661,6 +765,26 @@ export function createInitialSession(world: WorldConfig): SessionState {
     },
     economy,
     politics,
+    worldClock: initialClock,
+    worldEventLedger: [
+      {
+        id: `wevt-init-${Date.now()}`,
+        title: `เริ่มต้นบันทึกโลก: ${normalizedWorld.title}`,
+        summary: `บรรยากาศเริ่มต้น ณ ${startLocation} ในช่วง${getTimeOfDayLabelThai(initialClock.timeOfDay)}`,
+        category: 'social',
+        severity: 'minor',
+        turn: 1,
+        worldTime: worldTimeLabel,
+        location: startLocation.split('—')[0].trim(),
+        involvedFactions: [],
+        involvedCharacters: comp ? [comp.name] : [],
+        consequences: ['โลกเริ่มเคลื่อนไหวตามเวลาจริง'],
+        isRumor: false,
+      },
+    ],
+    consequenceFlags: [],
+    storyBranches: [],
+    characterChats: {},
     messages: [
       {
         id: `narrator-init-${Date.now()}`,
@@ -985,12 +1109,20 @@ export function generateLocalTurn(
 
   const locShort = session.location.split('—')[0].trim();
   const cleanActionText = trimmed.replace(/\*+/g, '').trim();
+  const currentNodeId = session.map?.currentNodeId || 'node-start';
+  const presentNpc = session.cast.find(
+    (c) => c.currentLocationNodeId === currentNodeId || c.isPrimary,
+  ) || comp;
+  const recentNpcMem = presentNpc?.characterMemories?.slice(-1)[0];
+  const memoryCallback = recentNpcMem
+    ? ` (นึกถึงเหตุการณ์ก่อนหน้า: "${recentNpcMem.summary.slice(0, 42)}")`
+    : '';
   const narration =
     mode === 'ooc'
-      ? `*[คำสั่งผู้กำกับ OOC]* ปรับทิศทางฉากตามที่ระบุ: "${cleanActionText}"\n\n*บรรยากาศรอบ ${session.location} เปลี่ยนแปลงไปตามบทใหม่ที่วางไว้ ${comp ? `${comp.name} ขยับเข้ามาสมทบด้วยท่าทีสอดคล้องกับสถานการณ์` : `${pro.name} เตรียมพร้อมรับความเปลี่ยนแปลงตรงหน้า`}*`
-      : (comp
-          ? `*${pro.name} ตัดสินใจลงมือ: ${cleanActionText}*\n\n*${comp.name} ตอบสนองทันที แววตาสะท้อนอารมณ์ที่เปลี่ยนไปเล็กน้อย* "เข้าใจแล้ว ${pro.name} ถ้าเลือกทางนี้ ฉันก็จะตามไปด้วย... ดูเหมือนทั้งกระแสข่าวและดุลอำนาจรอบ ${locShort} กำลังขยับตัวตามการตัดสินใจของเราแล้ว"`
-          : `*${pro.name} ดำเนินการตามการตัดสินใจ: ${cleanActionText}*\n\n*ผลลัพธ์เริ่มสะท้อนทั่ว ${locShort} ทั้งเสียงซุบซิบในตลาดและสายตาจากผู้มีอิทธิพลเบื้องหลังกำลังจับจ้องมายังเส้นทางของคุณ*`) +
+      ? `*[คำสั่งผู้กำกับ OOC]* ปรับทิศทางฉากตามที่ระบุ: "${cleanActionText}"\n\n*บรรยากาศรอบ ${session.location} เปลี่ยนแปลงไปตามบทใหม่ที่วางไว้ ${presentNpc ? `${presentNpc.name} ขยับเข้ามาสมทบด้วยท่าทีสอดคล้องกับสถานการณ์` : `${pro.name} เตรียมพร้อมรับความเปลี่ยนแปลงตรงหน้า`}*`
+      : (presentNpc
+          ? `*${pro.name} ดำเนินการตามที่คุณเลือก: ${cleanActionText}*\n\n*${presentNpc.name} สังเกตผลลัพธ์ตรงหน้าอย่างใกล้ชิด${memoryCallback}* "ดูเหมือนความเคลื่อนไหวรอบ ${locShort} กำลังเปลี่ยนไปตามการตัดสินใจครั้งนี้แล้ว... แล้วก้าวต่อไปคุณจะจัดการกับสถานการณ์นี้ยังไงต่อ?"`
+          : `*${pro.name} ดำเนินการตามที่คุณเลือก: ${cleanActionText}*\n\n*ผลลัพธ์เริ่มสะท้อนทั่ว ${locShort} ทั้งเสียงซุบซิบในตลาดและบรรยากาศรอบข้างต่างเปิดช่องทางใหม่ให้คุณเลือกเดินต่อตามต้องการ*`) +
         dmLine;
 
   const shouldEvolve = (session.turn + 1) % 4 === 0;
@@ -1336,6 +1468,7 @@ export function generateLocalTurn(
     achievementUnlocked,
     dungeonMindCheck,
     newMemory: `ตอนที่ ${session.turn + 1}: ${trimmed.slice(0, 65)}`,
+    worldTimeAdvanceMinutes: isRestOrHeal ? 180 : isAction ? 25 : 20,
     suggestedActions: comp
       ? [
           buildEmotionalSuggestion(
@@ -1395,7 +1528,7 @@ export function generateLocalTurn(
             2,
           ),
         ],
-    engineLabel: 'OPEN-END ENGINE · OFFLINE',
+    engineLabel: 'LOCAL TEMPLATE ENGINE · OFFLINE',
   };
 }
 

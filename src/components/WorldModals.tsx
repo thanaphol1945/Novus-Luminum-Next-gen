@@ -1,7 +1,8 @@
 import React, { useState } from 'react';
-import { RefreshCw, Sparkles, X, Compass, Users } from 'lucide-react';
+import { RefreshCw, Sparkles, X, Compass, Users, Landmark, Plus, Trash2 } from 'lucide-react';
 import { GENDER_OPTIONS, SANDBOX_GENRE_CHIPS } from '../data/presets';
-import { requestAiWorldBuilder } from '../services/api';
+import { aiRequestManager, requestAiWorldBuilder } from '../services/api';
+import { resolveNormalizedFreeMode } from '../services/ai/requestManager';
 import { buildLocalWorldFromPrompt, resolveSceneBackdrop } from '../utils/storyEngine';
 import {
   VOICE_TONE_OPTIONS,
@@ -10,7 +11,15 @@ import {
   resolveCharacterAnimePortrait,
 } from '../utils/voiceTone';
 import { STARTER_RACE_CATALOG } from '../utils/dynamicRpgEngine';
-import type { AppSettings, GenderOption, VoiceToneId, WorldConfig } from '../types';
+import type {
+  AppSettings,
+  CustomFactionConfig,
+  CustomWorldLocationConfig,
+  CustomWorldQuestConfig,
+  GenderOption,
+  VoiceToneId,
+  WorldConfig,
+} from '../types';
 
 interface CreatorModalProps {
   open: boolean;
@@ -33,6 +42,7 @@ export const WorldCreatorModal: React.FC<CreatorModalProps> = ({
   const [hasCompanion, setHasCompanion] = useState(false);
 
   const [proName, setProName] = useState('');
+  const [proRole, setProRole] = useState('');
   const [proGender, setProGender] = useState<GenderOption>('ชาย');
   const [proRaceId, setProRaceId] = useState<string>('race-human');
   const [proAppearance, setProAppearance] = useState('');
@@ -58,6 +68,20 @@ export const WorldCreatorModal: React.FC<CreatorModalProps> = ({
   const [initItems, setInitItems] = useState<string[]>([]);
   const [aiReady, setAiReady] = useState(false);
 
+  const [showWorldSystems, setShowWorldSystems] = useState(false);
+  const [economicSystem, setEconomicSystem] = useState('');
+  const [lawSystem, setLawSystem] = useState('');
+  const [socialSystem, setSocialSystem] = useState('');
+  const [religionAndCulture, setReligionAndCulture] = useState('');
+  const [customFactions, setCustomFactions] = useState<CustomFactionConfig[]>([]);
+  const [customLocations, setCustomLocations] = useState<CustomWorldLocationConfig[]>([]);
+  const [customQuests, setCustomQuests] = useState<CustomWorldQuestConfig[]>([]);
+  const [newFactionName, setNewFactionName] = useState('');
+  const [newFactionIdeology, setNewFactionIdeology] = useState('');
+  const [newLocName, setNewLocName] = useState('');
+  const [newLocType, setNewLocType] = useState<CustomWorldLocationConfig['type']>('hub');
+  const [newQuestTitle, setNewQuestTitle] = useState('');
+
   if (!open) return null;
 
   const resetForm = () => {
@@ -68,6 +92,7 @@ export const WorldCreatorModal: React.FC<CreatorModalProps> = ({
     setWorldBoundaries('');
     setPowerSystem('');
     setProName('');
+    setProRole('');
     setProGender('ชาย');
     setProRaceId('race-human');
     setProAppearance('');
@@ -86,6 +111,14 @@ export const WorldCreatorModal: React.FC<CreatorModalProps> = ({
     setInitItems([]);
     setAiReady(false);
     setShowAdvanced(false);
+    setShowWorldSystems(false);
+    setEconomicSystem('');
+    setLawSystem('');
+    setSocialSystem('');
+    setReligionAndCulture('');
+    setCustomFactions([]);
+    setCustomLocations([]);
+    setCustomQuests([]);
   };
 
   const buildDraft = async (): Promise<WorldConfig | null> => {
@@ -97,38 +130,37 @@ export const WorldCreatorModal: React.FC<CreatorModalProps> = ({
 
     setIsBuilding(true);
     try {
-      let built: WorldConfig;
       const chosenRace =
         STARTER_RACE_CATALOG.find((r) => r.id === proRaceId)?.name || 'Human (มนุษย์)';
-      if (settings.aiEnabled) {
-        built = await requestAiWorldBuilder({
-          promptText: aiWorldPrompt.trim() || `${genre} ที่มีปริศนาและการตัดสินใจเข้มข้น`,
-          proName: cleanProName,
-          proGender,
-          proRaceId,
-          proRaceName: chosenRace,
-          proVoiceTone,
-          hasCompanion,
-          compName: compName.trim(),
-          compGender,
-          compVoiceTone,
-          boundaries: worldBoundaries.trim(),
-          settings,
-        });
-      } else {
-        built = buildLocalWorldFromPrompt({
-          promptText: aiWorldPrompt.trim(),
-          proName: cleanProName,
-          proGender,
-          proRaceId,
-          proRaceName: chosenRace,
-          proVoiceTone: proVoiceTone === 'auto' ? undefined : proVoiceTone,
-          hasCompanion,
-          compName: compName.trim(),
-          compGender,
-          compVoiceTone: compVoiceTone === 'auto' ? undefined : compVoiceTone,
-          boundaries: worldBoundaries.trim(),
-        });
+      const localParams = {
+        promptText: aiWorldPrompt.trim(),
+        proName: cleanProName,
+        proGender,
+        proRaceId,
+        proRaceName: chosenRace,
+        proVoiceTone: proVoiceTone === 'auto' ? undefined : proVoiceTone,
+        hasCompanion,
+        compName: compName.trim(),
+        compGender,
+        compVoiceTone: compVoiceTone === 'auto' ? undefined : compVoiceTone,
+        boundaries: worldBoundaries.trim(),
+      };
+      const exec = await aiRequestManager.execute<WorldConfig>({
+        mode: resolveNormalizedFreeMode(settings),
+        aiEnabled: settings.aiEnabled,
+        remoteCall: () =>
+          requestAiWorldBuilder({
+            ...localParams,
+            promptText: aiWorldPrompt.trim() || `${genre} ที่มีปริศนาและการตัดสินใจเข้มข้น`,
+            proVoiceTone,
+            compVoiceTone,
+            settings,
+          }),
+        offlineFallback: () => buildLocalWorldFromPrompt(localParams),
+      });
+      const built = exec.data;
+      if (exec.fallbackReason && settings.aiEnabled && settings.freeAiMode !== 'offline') {
+        onToast(exec.fallbackReason, 'info');
       }
 
       setWorldTitle(built.title || '');
@@ -265,10 +297,13 @@ export const WorldCreatorModal: React.FC<CreatorModalProps> = ({
         }
       : null;
 
+    const resolvedRole =
+      proRole.trim() || built?.protagonist?.role || 'ผู้เริ่มต้นเส้นทางอิสระ (พัฒนาตามการกระทำ)';
+
     const newWorld: WorldConfig = {
       id: `custom-${Date.now()}`,
       title: finalTitle,
-      badge: hasCompanion ? 'AI WORLD' : 'AI SOLO JOURNEY',
+      badge: hasCompanion ? 'CUSTOM WORLD' : 'SOLO SANDBOX',
       synopsis: (built?.synopsis || aiWorldPrompt).trim() || finalRules,
       tropeCategory: built?.tropeCategory || 'custom',
       coverKey:
@@ -285,23 +320,31 @@ export const WorldCreatorModal: React.FC<CreatorModalProps> = ({
       powerSystem: finalPower,
       location: finalLoc,
       initialObjective:
-        (built?.initialObjective || objective).trim() || 'เริ่มต้นการผจญภัยและค้นหาความจริงของโลกนี้',
+        (built?.initialObjective || objective).trim() ||
+        (customQuests[0]?.title ? customQuests[0].title : 'ใช้ชีวิตและเลือกเส้นทางของคุณในโลกนี้อย่างอิสระ'),
       initialItems: finalItems,
       scenarioTag: built?.scenarioTag || scenarioTag || 'ฉากเปิดเฉพาะรอบนี้',
+      economicSystem: economicSystem.trim() || undefined,
+      lawSystem: lawSystem.trim() || undefined,
+      socialSystem: socialSystem.trim() || undefined,
+      religionAndCulture: religionAndCulture.trim() || undefined,
+      customFactions: customFactions.length > 0 ? customFactions : undefined,
+      customLocations: customLocations.length > 0 ? customLocations : undefined,
+      customQuests: customQuests.length > 0 ? customQuests : undefined,
       protagonist: {
         name: resolvedProName,
         gender: proGender,
         raceId: proRaceId,
         raceName:
           STARTER_RACE_CATALOG.find((r) => r.id === proRaceId)?.name || 'Human (มนุษย์)',
-        role: built?.protagonist?.role || 'เริ่มต้นเส้นทาง (พัฒนาตามการกระทำ)',
+        role: resolvedRole,
         appearance: resolvedProAppearance,
         persona: 'รอการก่อตัวจากการตัดสินใจของคุณในเรื่อง',
         voiceTone: resolvedProTone,
         portraitUrl: resolveCharacterAnimePortrait({
           name: resolvedProName,
           gender: proGender,
-          role: built?.protagonist?.role || '',
+          role: resolvedRole,
           appearance: resolvedProAppearance,
           genre: finalGenre,
         }),
@@ -376,6 +419,18 @@ export const WorldCreatorModal: React.FC<CreatorModalProps> = ({
                     </button>
                   ))}
                 </div>
+              </div>
+              <div className="sm:col-span-2">
+                <label className="block text-xs text-slate-300 mb-1.5">
+                  อาชีพ / บทบาทเริ่มต้น (จะเป็นอะไรก็ได้ ไม่จำเป็นต้องเป็นผู้กล้า)
+                </label>
+                <input
+                  type="text"
+                  value={proRole}
+                  onChange={(e) => setProRole(e.target.value)}
+                  placeholder="เช่น พ่อค้าเร่, บัณฑิต, ช่างตีเหล็ก, ขุนนางตกอับ, ชาวบ้านธรรมดา..."
+                  className="w-full rounded-xl bg-[var(--nl-bg)] border border-white/12 px-3.5 py-2 text-xs text-white placeholder-slate-500 focus:border-[var(--nl-accent)] focus:outline-none"
+                />
               </div>
               <div className="sm:col-span-2">
                 <label className="block text-xs text-slate-300 mb-1.5">
@@ -533,6 +588,241 @@ export const WorldCreatorModal: React.FC<CreatorModalProps> = ({
                 className="w-full rounded-xl bg-[var(--nl-bg)] border border-white/12 px-3.5 py-2.5 text-sm text-white placeholder-slate-500 focus:border-[#38bdf8] focus:outline-none"
               />
             </div>
+
+            <button
+              type="button"
+              onClick={() => setShowWorldSystems((v) => !v)}
+              className="w-full py-2 px-3.5 rounded-xl bg-white/5 hover:bg-white/10 border border-white/12 text-xs font-medium text-slate-200 inline-flex items-center justify-between transition-colors"
+            >
+              <span className="inline-flex items-center gap-1.5">
+                <Landmark className="w-3.5 h-3.5 text-amber-300" />
+                <span>ออกแบบระบบโลก อารยธรรม ฝ่ายอำนาจ & สถานที่เอง (World Systems)</span>
+              </span>
+              <span className="text-[11px] text-slate-400">
+                {showWorldSystems ? 'ซ่อน' : 'เปิดกำหนดเอง'}
+              </span>
+            </button>
+
+            {showWorldSystems && (
+              <div className="rounded-xl bg-[var(--nl-bg)] border border-white/10 p-3.5 space-y-3">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                  <input
+                    type="text"
+                    value={economicSystem}
+                    onChange={(e) => setEconomicSystem(e.target.value)}
+                    placeholder="ระบบเศรษฐกิจ (เช่น สมาคมค้าเสรี, กึ่งผูกขาด)"
+                    className="rounded-lg bg-[var(--nl-surface)] border border-white/10 px-3 py-2 text-xs text-white"
+                  />
+                  <input
+                    type="text"
+                    value={lawSystem}
+                    onChange={(e) => setLawSystem(e.target.value)}
+                    placeholder="ระบบกฎหมาย (เช่น ศาลสภาสูง, กฎอัยการศึก)"
+                    className="rounded-lg bg-[var(--nl-surface)] border border-white/10 px-3 py-2 text-xs text-white"
+                  />
+                  <input
+                    type="text"
+                    value={socialSystem}
+                    onChange={(e) => setSocialSystem(e.target.value)}
+                    placeholder="โครงสร้างสังคม (เช่น ระบบกิลด์และชนชั้น)"
+                    className="rounded-lg bg-[var(--nl-surface)] border border-white/10 px-3 py-2 text-xs text-white"
+                  />
+                  <input
+                    type="text"
+                    value={religionAndCulture}
+                    onChange={(e) => setReligionAndCulture(e.target.value)}
+                    placeholder="ศาสนา/วัฒนธรรม (เช่น ศรัทธาแห่งดวงดาว)"
+                    className="rounded-lg bg-[var(--nl-surface)] border border-white/10 px-3 py-2 text-xs text-white"
+                  />
+                </div>
+
+                {/* Custom Factions */}
+                <div className="space-y-1.5 pt-2 border-t border-white/8">
+                  <div className="text-[11px] font-medium text-slate-300">
+                    ฝ่ายอำนาจ / องค์กรในโลก ({customFactions.length})
+                  </div>
+                  <div className="flex flex-wrap gap-1.5">
+                    <input
+                      type="text"
+                      value={newFactionName}
+                      onChange={(e) => setNewFactionName(e.target.value)}
+                      placeholder="ชื่อฝ่าย (เช่น สภาหอการค้า)"
+                      className="flex-1 min-w-[140px] rounded-lg bg-[var(--nl-surface)] border border-white/10 px-2.5 py-1.5 text-xs text-white"
+                    />
+                    <input
+                      type="text"
+                      value={newFactionIdeology}
+                      onChange={(e) => setNewFactionIdeology(e.target.value)}
+                      placeholder="อุดมการณ์"
+                      className="flex-1 min-w-[120px] rounded-lg bg-[var(--nl-surface)] border border-white/10 px-2.5 py-1.5 text-xs text-white"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (!newFactionName.trim()) return;
+                        setCustomFactions((prev) => [
+                          ...prev,
+                          {
+                            id: `cfac-${Date.now()}`,
+                            name: newFactionName.trim(),
+                            ideology: newFactionIdeology.trim() || 'ผลประโยชน์และการอยู่รอด',
+                            leaderName: `ผู้นำแห่ง ${newFactionName.trim()}`,
+                            territory: 'เขตปกครองหลัก',
+                          },
+                        ]);
+                        setNewFactionName('');
+                        setNewFactionIdeology('');
+                      }}
+                      className="inline-flex items-center gap-1 rounded-lg bg-white/10 hover:bg-[var(--nl-accent)] px-2.5 py-1.5 text-xs text-white"
+                    >
+                      <Plus className="w-3.5 h-3.5" />
+                      เพิ่มฝ่าย
+                    </button>
+                  </div>
+                  {customFactions.map((fac) => (
+                    <div
+                      key={fac.id}
+                      className="flex items-center justify-between rounded-lg bg-white/5 px-2.5 py-1 text-[11px] text-slate-200"
+                    >
+                      <span>
+                        {fac.name} · {fac.ideology}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setCustomFactions((prev) => prev.filter((f) => f.id !== fac.id))
+                        }
+                        className="text-slate-400 hover:text-rose-400"
+                        aria-label={`ลบฝ่าย ${fac.name}`}
+                      >
+                        <Trash2 className="w-3 h-3" />
+                      </button>
+                    </div>
+                  ))}
+                </div>
+
+                {/* Custom Locations */}
+                <div className="space-y-1.5 pt-2 border-t border-white/8">
+                  <div className="text-[11px] font-medium text-slate-300">
+                    สถานที่สำคัญเพิ่มเติม ({customLocations.length})
+                  </div>
+                  <div className="flex flex-wrap gap-1.5">
+                    <input
+                      type="text"
+                      value={newLocName}
+                      onChange={(e) => setNewLocName(e.target.value)}
+                      placeholder="ชื่อสถานที่ (เช่น ท่าเรือตะวันตก)"
+                      className="flex-1 min-w-[140px] rounded-lg bg-[var(--nl-surface)] border border-white/10 px-2.5 py-1.5 text-xs text-white"
+                    />
+                    <select
+                      value={newLocType}
+                      onChange={(e) =>
+                        setNewLocType(e.target.value as CustomWorldLocationConfig['type'])
+                      }
+                      aria-label="ประเภทสถานที่"
+                      className="rounded-lg bg-[var(--nl-surface)] border border-white/10 px-2 py-1.5 text-xs text-white"
+                    >
+                      <option value="hub">เมือง/ศูนย์กลาง</option>
+                      <option value="sanctuary">เขตปลอดภัย</option>
+                      <option value="mystery">พื้นที่ลึกลับ</option>
+                      <option value="danger">เขตอันตราย</option>
+                    </select>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (!newLocName.trim()) return;
+                        setCustomLocations((prev) => [
+                          ...prev,
+                          {
+                            name: newLocName.trim(),
+                            type: newLocType,
+                            description: `สถานที่ที่ผู้สร้างกำหนดไว้ในโลก`,
+                          },
+                        ]);
+                        setNewLocName('');
+                      }}
+                      className="inline-flex items-center gap-1 rounded-lg bg-white/10 hover:bg-[var(--nl-accent)] px-2.5 py-1.5 text-xs text-white"
+                    >
+                      <Plus className="w-3.5 h-3.5" />
+                      เพิ่มสถานที่
+                    </button>
+                  </div>
+                  {customLocations.map((loc, idx) => (
+                    <div
+                      key={`${loc.name}-${idx}`}
+                      className="flex items-center justify-between rounded-lg bg-white/5 px-2.5 py-1 text-[11px] text-slate-200"
+                    >
+                      <span>
+                        {loc.name} ({loc.type})
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setCustomLocations((prev) => prev.filter((_, i) => i !== idx))
+                        }
+                        className="text-slate-400 hover:text-rose-400"
+                        aria-label={`ลบสถานที่ ${loc.name}`}
+                      >
+                        <Trash2 className="w-3 h-3" />
+                      </button>
+                    </div>
+                  ))}
+                </div>
+
+                {/* Custom Quests */}
+                <div className="space-y-1.5 pt-2 border-t border-white/8">
+                  <div className="text-[11px] font-medium text-slate-300">
+                    เควสตั้งต้นที่ออกแบบเอง ({customQuests.length})
+                  </div>
+                  <div className="flex flex-wrap gap-1.5">
+                    <input
+                      type="text"
+                      value={newQuestTitle}
+                      onChange={(e) => setNewQuestTitle(e.target.value)}
+                      placeholder="ชื่อเควส (เช่น ส่งสินค้าลับข้ามชายแดน)"
+                      className="flex-1 min-w-[160px] rounded-lg bg-[var(--nl-surface)] border border-white/10 px-2.5 py-1.5 text-xs text-white"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (!newQuestTitle.trim()) return;
+                        setCustomQuests((prev) => [
+                          ...prev,
+                          {
+                            title: newQuestTitle.trim(),
+                            description: `เควสตั้งต้นของผู้สร้างโลก`,
+                            category: 'personal',
+                          },
+                        ]);
+                        setNewQuestTitle('');
+                      }}
+                      className="inline-flex items-center gap-1 rounded-lg bg-white/10 hover:bg-[var(--nl-accent)] px-2.5 py-1.5 text-xs text-white"
+                    >
+                      <Plus className="w-3.5 h-3.5" />
+                      เพิ่มเควส
+                    </button>
+                  </div>
+                  {customQuests.map((q, idx) => (
+                    <div
+                      key={`${q.title}-${idx}`}
+                      className="flex items-center justify-between rounded-lg bg-white/5 px-2.5 py-1 text-[11px] text-slate-200"
+                    >
+                      <span>{q.title}</span>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setCustomQuests((prev) => prev.filter((_, i) => i !== idx))
+                        }
+                        className="text-slate-400 hover:text-rose-400"
+                        aria-label={`ลบเควส ${q.title}`}
+                      >
+                        <Trash2 className="w-3 h-3" />
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
 
             <button
               type="button"

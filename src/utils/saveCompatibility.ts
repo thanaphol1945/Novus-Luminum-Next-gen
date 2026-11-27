@@ -38,6 +38,8 @@ import {
   normalizeVoiceToneId,
   resolveCharacterAnimePortrait,
 } from './voiceTone';
+import { createInitialWorldClock } from './worldClock/worldClock';
+import { enrichCastMember, initializeNpcToNpcRelationships } from './npcSimulation/npcEngine';
 
 export const MAX_ACTIVE_SNAPSHOTS = 35;
 export const MAX_INLINE_CG_SNAPSHOTS = 5;
@@ -495,6 +497,25 @@ export function normalizeSession(
   const lastPlayedAt = raw.lastPlayedAt || createdAt;
   const tension = Math.max(0, Math.min(100, Math.round(toFiniteNumber(raw.tension, 25))));
 
+  const worldClock =
+    raw.worldClock && typeof raw.worldClock === 'object'
+      ? {
+          ...createInitialWorldClock(safeWorld),
+          ...raw.worldClock,
+        }
+      : createInitialWorldClock(safeWorld);
+
+  const enrichedCast = initializeNpcToNpcRelationships(
+    cast.map((member) =>
+      enrichCastMember(member, {
+        mapNodes: normalizedMapNodes,
+        factions: politics.factions,
+        currentNodeId,
+        timeOfDay: worldClock.timeOfDay,
+      }),
+    ),
+  );
+
   return {
     sessionId: raw.sessionId || `sess-${Date.now()}`,
     world: {
@@ -524,7 +545,7 @@ export function normalizeSession(
     protagonistEmotion: raw.protagonistEmotion || 'neutral',
     matureMode: Boolean(raw.matureMode || safeWorld.isMature),
     rpg: normalizedRpg,
-    cast,
+    cast: enrichedCast,
     races: normalizedRaces,
     map: {
       currentNodeId,
@@ -544,6 +565,12 @@ export function normalizeSession(
     lorebook: Array.isArray(raw.lorebook) ? raw.lorebook : [],
     items: safeItems,
     messages: Array.isArray(raw.messages) ? raw.messages : [],
+    worldClock,
+    worldEventLedger: Array.isArray(raw.worldEventLedger) ? raw.worldEventLedger : [],
+    consequenceFlags: Array.isArray(raw.consequenceFlags) ? raw.consequenceFlags : [],
+    storyBranches: Array.isArray(raw.storyBranches) ? raw.storyBranches : [],
+    characterChats:
+      raw.characterChats && typeof raw.characterChats === 'object' ? raw.characterChats : {},
     suggestedActions: normalizeSuggestedActions(
       raw.suggestedActions as SuggestedActionInput[],
       normalizedRpg.skills,
@@ -707,6 +734,16 @@ export function restoreSessionFromSnapshot(
     affinityHistory: Array.isArray(snap.affinityHistory)
       ? snap.affinityHistory.map((entry) => ({ ...entry }))
       : (current.affinityHistory || []).filter((entry) => entry.turn <= snap.turn),
+    worldClock: snap.worldClock ? { ...snap.worldClock } : current.worldClock,
+    worldEventLedger: Array.isArray(snap.worldEventLedger)
+      ? snap.worldEventLedger.map((e) => ({ ...e }))
+      : current.worldEventLedger || [],
+    consequenceFlags: Array.isArray(snap.consequenceFlags)
+      ? snap.consequenceFlags.map((f) => ({ ...f }))
+      : current.consequenceFlags || [],
+    storyBranches: Array.isArray(snap.storyBranches)
+      ? snap.storyBranches.map((b) => ({ ...b }))
+      : current.storyBranches || [],
     suggestedActions: normalizeSuggestedActions(
       (snap.suggestedActions || current.suggestedActions) as SuggestedActionInput[],
       restoredSkills,
@@ -717,7 +754,15 @@ export function restoreSessionFromSnapshot(
 export function normalizeSaveSlots(rawSaves: unknown): SaveSlot[] {
   if (!Array.isArray(rawSaves)) return [];
   return rawSaves
-    .filter((item): item is SaveSlot => Boolean(item && typeof item === 'object' && 'session' in item))
+    .filter((item): item is SaveSlot =>
+      Boolean(
+        item &&
+          typeof item === 'object' &&
+          'session' in item &&
+          (item as SaveSlot).session &&
+          typeof (item as SaveSlot).session === 'object',
+      ),
+    )
     .map((slot) => ({
       ...slot,
       id: slot.id || `save-${Date.now()}`,

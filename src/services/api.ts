@@ -1,6 +1,8 @@
 import { EMOTION_PROFILES } from '../data/presets';
 import type {
   AppSettings,
+  CastMember,
+  CharacterChatMessage,
   DynamicOpeningResult,
   EmotionKey,
   EpisodeSummary,
@@ -16,23 +18,34 @@ import type {
 } from '../types';
 import { detectEmotionFromText } from '../utils/storyEngine';
 import { resolveDungeonMindCheck } from '../utils/gameSystems';
+import { normalizeSuggestedActions } from '../utils/simulationEngine';
+import { compactSessionWithRelevance } from './ai/promptCompactor';
 import {
-  getCurrentRealmAndSubLocation,
-  getEffectiveTaxRate,
-  normalizeSuggestedActions,
-} from '../utils/simulationEngine';
+  aiRequestManager,
+  type ServerHealthInfo,
+} from './ai/requestManager';
+
+export { aiRequestManager };
 
 export class ApiError extends Error {
   status: number;
   code?: string;
   detail?: string;
+  retryAfterMs?: number;
 
-  constructor(message: string, status: number, code?: string, detail?: string) {
+  constructor(
+    message: string,
+    status: number,
+    code?: string,
+    detail?: string,
+    retryAfterMs?: number,
+  ) {
     super(message);
     this.name = 'ApiError';
     this.status = status;
     this.code = code;
     this.detail = detail;
+    this.retryAfterMs = retryAfterMs;
   }
 }
 
@@ -48,173 +61,8 @@ export function isAbortError(err: unknown): boolean {
 const DEFAULT_CLIENT_TIMEOUT_MS = 45000;
 const STREAM_CLIENT_TIMEOUT_MS = 70000;
 
-function compactSessionForApi(session: SessionState) {
-  const allMemories = Array.isArray(session.memories) ? session.memories : [];
-  const headMemories = allMemories.slice(0, 2);
-  const tailMemories = allMemories.slice(-24);
-  const combinedMemories = Array.from(new Set([...headMemories, ...tailMemories]));
-
-  const anchors = Array.isArray(session.memoryAnchors) ? session.memoryAnchors : [];
-  const pinnedAnchors = anchors.filter((a) => a.pinned);
-  const recentUnpinned = anchors.filter((a) => !a.pinned).slice(0, 4);
-  const { currentRealm, currentSubLocation } = getCurrentRealmAndSubLocation(session);
-  const effectiveTax = getEffectiveTaxRate(session.economy, session.politics, currentRealm);
-
-  return {
-    turn: session.turn,
-    arcNumber: session.arcNumber,
-    episodeNumber: session.episodeNumber,
-    turnsInEpisode: session.turnsInEpisode,
-    matureMode: Boolean(session.matureMode),
-    location: session.location,
-    objective: session.objective,
-    mood: session.mood,
-    tension: session.tension,
-    sceneKey: session.sceneKey,
-    protagonistEmotion: session.protagonistEmotion || 'neutral',
-    items: session.items,
-    races: (session.races || []).map((r) => ({
-      name: r.name,
-      category: r.category,
-      discoverySource: r.discoverySource,
-      knowledgeDepth: r.knowledgeDepth,
-    })),
-    memories: combinedMemories,
-    memoryAnchors: [...pinnedAnchors, ...recentUnpinned],
-    episodeArchive: (session.episodeArchive || []).slice(0, 6).map((ep) => ({
-      arcNumber: ep.arcNumber,
-      episodeNumber: ep.episodeNumber,
-      title: ep.title,
-      recapBullets: ep.recapBullets.slice(0, 3),
-      affinityHighlight: ep.affinityHighlight,
-    })),
-    worldMeters: (session.worldMeters || []).map((m) => ({
-      id: m.id,
-      label: m.label,
-      value: m.value,
-      max: m.max,
-      category: m.category,
-      isDynamic: m.isDynamic,
-      originReason: m.originReason,
-    })),
-    lorebook: session.lorebook.slice(-10).map((l) => ({
-      title: l.title,
-      detail: l.detail,
-    })),
-    cast: session.cast.map((c) => ({
-      id: c.id,
-      name: c.name,
-      gender: c.gender,
-      role: c.role,
-      raceName: c.raceName,
-      appearance: c.appearance,
-      mood: c.mood,
-      currentEmotion: c.currentEmotion,
-      affinity: c.affinity,
-      relationshipTier: c.relationshipTier,
-      trustNotes: (c.trustNotes || []).slice(-6),
-      isPrimary: c.isPrimary,
-      stance: c.stance,
-      voiceTone: c.voiceTone,
-      secret: c.secret,
-      knownFields: c.knowledgeProfile?.knownFields || ['name', 'appearance'],
-    })),
-    messages: session.messages.slice(-12).map((m) => ({
-      sender: m.sender,
-      mode: m.mode,
-      text: m.text,
-    })),
-    currentRealm: currentRealm
-      ? {
-          id: currentRealm.id,
-          name: currentRealm.name,
-          biome: currentRealm.biome,
-          taxRate: currentRealm.taxRate,
-          stability: currentRealm.stability,
-        }
-      : null,
-    currentSubLocation: currentSubLocation
-      ? {
-          id: currentSubLocation.id,
-          name: currentSubLocation.name,
-          districtType: currentSubLocation.districtType,
-          priceMultiplier: currentSubLocation.priceMultiplier,
-          npcNames: currentSubLocation.npcNames,
-        }
-      : null,
-    map: {
-      currentNodeId: session.map?.currentNodeId,
-      currentSubLocationId: session.map?.currentSubLocationId,
-      realms: (session.map?.realms || []).map((r) => ({
-        id: r.id,
-        name: r.name,
-        biome: r.biome,
-        taxRate: r.taxRate,
-      })),
-      nodes: (session.map?.nodes || []).slice(-14).map((n) => ({
-        id: n.id,
-        name: n.name,
-        type: n.type,
-        realmId: n.realmId,
-        connectedTo: n.connectedTo,
-        sceneKey: n.sceneKey,
-        dangerLevel: n.dangerLevel,
-        isCleared: n.isCleared,
-        subLocationNames: (n.subLocations || []).map((s) => s.name),
-      })),
-    },
-    economy: session.economy
-      ? {
-          wallet: session.rpg.gold,
-          currencyName: session.economy.currencyName,
-          taxRatePercent: effectiveTax,
-          inflationIndex: session.economy.inflationIndex,
-          netWorth: session.economy.netWorth,
-          commodities: session.economy.tradeCommodities.slice(0, 6).map((c) => ({
-            id: c.id,
-            name: c.name,
-            currentPrice: c.currentPrice,
-            playerQty: c.playerQty,
-          })),
-        }
-      : null,
-    politics: session.politics
-      ? {
-          factions: session.politics.factions.map((f) => ({
-            id: f.id,
-            name: f.name,
-            powerShare: f.powerShare,
-            playerStanding: f.playerStanding,
-            diplomaticStatus: f.diplomaticStatus,
-          })),
-          activeEdicts: session.politics.activeEdicts
-            .filter((e) => e.active)
-            .map((e) => ({
-              id: e.id,
-              title: e.title,
-              effectSummary: e.effectSummary,
-              taxDelta: e.taxDelta,
-              priceImpactPercent: e.priceImpactPercent,
-            })),
-        }
-      : null,
-    achievements: (session.achievements || []).slice(0, 8).map((a) => a.title),
-    rpg: session.rpg,
-    world: {
-      id: session.world.id,
-      title: session.world.title,
-      genre: session.world.genre,
-      worldRules: session.world.worldRules,
-      worldBoundaries: session.world.worldBoundaries,
-      powerSystem: session.world.powerSystem,
-      location: session.world.location,
-      initialObjective: session.world.initialObjective,
-      hasCompanion: session.world.hasCompanion,
-      isMature: Boolean(session.world.isMature || session.matureMode),
-      protagonist: session.world.protagonist,
-      companion: session.world.companion,
-    },
-  };
+function compactSessionForApi(session: SessionState, userInput = '') {
+  return compactSessionWithRelevance(session, userInput);
 }
 
 function createLinkedController(timeoutMs: number, externalSignal?: AbortSignal) {
@@ -304,25 +152,43 @@ async function postJson<T>(
     const serverMsg = typeof data?.error === 'string' ? data.error : '';
     const code = typeof data?.code === 'string' ? data.code : undefined;
     const detail = typeof data?.detail === 'string' ? data.detail : undefined;
+    const retryAfterMs = typeof data?.retryAfterMs === 'number' ? data.retryAfterMs : undefined;
     if (serverMsg) {
-      throw new ApiError(serverMsg, res.status, code, detail);
+      throw new ApiError(serverMsg, res.status, code, detail, retryAfterMs);
     }
     if (res.status === 403) {
       throw new ApiError(
-        'การเชื่อมต่อถูกปฏิเสธ (403 Forbidden) กรุณาตรวจสอบ GEMINI_API_KEY ใน Settings > Secrets หรือรีเฟรชหน้าเว็บใหม่ (สามารถสลับเป็นโหมดออฟไลน์เพื่อเล่นต่อได้)',
+        'การเชื่อมต่อถูกปฏิเสธ (403 Forbidden) ระบบพร้อมใช้งานโหมดออฟไลน์ฟรี 100%',
         403,
         'PROXY_FORBIDDEN',
       );
     }
-    throw new ApiError(`เซิร์ฟเวอร์ตอบกลับผิดพลาด (${res.status})`, res.status, code, detail);
+    throw new ApiError(
+      `เซิร์ฟเวอร์ตอบกลับผิดพลาด (${res.status})`,
+      res.status,
+      code,
+      detail,
+      retryAfterMs,
+    );
   }
   return data as T;
 }
 
-export async function fetchHealth(): Promise<{ ok: boolean; aiConfigured: boolean }> {
+export async function fetchHealth(): Promise<ServerHealthInfo> {
   const res = await fetch('/api/health');
-  if (!res.ok) return { ok: false, aiConfigured: false };
-  return res.json();
+  if (!res.ok) return { ok: false, aiConfigured: false, configuredProviders: [] };
+  const payload = (await res.json()) as ServerHealthInfo;
+  aiRequestManager.setServerHealth(payload);
+  return payload;
+}
+
+export async function resetAiCooldown(): Promise<ServerHealthInfo> {
+  const res = await fetch('/api/ai/reset-cooldown', { method: 'POST' });
+  aiRequestManager.clearCooldown();
+  if (!res.ok) return { ok: false, aiConfigured: false, configuredProviders: [] };
+  const payload = (await res.json()) as ServerHealthInfo;
+  aiRequestManager.setServerHealth(payload);
+  return payload;
 }
 
 export async function requestAiWorldBuilder(
@@ -457,7 +323,7 @@ export async function requestAiTurn(
   const data = await postJson<{ turnResult: TurnResult }>(
     '/api/gemini/turn',
     {
-      session: compactSessionForApi(session),
+      session: compactSessionForApi(session, userInput),
       userInput,
       mode,
       settings,
@@ -473,6 +339,8 @@ export interface TurnStreamCallbacks {
   onStatus?: (status: {
     stage: 'connecting' | 'streaming' | 'fallback';
     provider?: string;
+    model?: string;
+    label?: string;
     reset?: boolean;
   }) => void;
   onChunk?: (accumulatedNarration: string) => void;
@@ -495,7 +363,7 @@ export async function requestAiTurnStream(
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
-        session: compactSessionForApi(session),
+        session: compactSessionForApi(session, userInput),
         userInput,
         mode,
         settings,
@@ -533,11 +401,13 @@ export async function requestAiTurnStream(
     const serverMsg = typeof data?.error === 'string' ? data.error : '';
     const code = typeof data?.code === 'string' ? data.code : undefined;
     const detail = typeof data?.detail === 'string' ? data.detail : undefined;
+    const retryAfterMs = typeof data?.retryAfterMs === 'number' ? data.retryAfterMs : undefined;
     throw new ApiError(
       serverMsg || `เซิร์ฟเวอร์ตอบกลับผิดพลาด (${res.status})`,
       res.status || 502,
       code,
       detail,
+      retryAfterMs,
     );
   }
 
@@ -577,6 +447,8 @@ export async function requestAiTurnStream(
         onStatus?.({
           stage,
           provider: typeof payload.provider === 'string' ? payload.provider : undefined,
+          model: typeof payload.model === 'string' ? payload.model : undefined,
+          label: typeof payload.label === 'string' ? payload.label : undefined,
           reset: Boolean(payload.reset),
         });
       }
@@ -602,7 +474,8 @@ export async function requestAiTurnStream(
       const status = typeof payload.status === 'number' ? payload.status : 502;
       const code = typeof payload.code === 'string' ? payload.code : 'STREAM_ERROR';
       const detail = typeof payload.detail === 'string' ? payload.detail : undefined;
-      throw new ApiError(msg, status, code, detail);
+      const retryAfterMs = typeof payload.retryAfterMs === 'number' ? payload.retryAfterMs : undefined;
+      throw new ApiError(msg, status, code, detail, retryAfterMs);
     }
   };
 
@@ -842,4 +715,56 @@ export async function requestAiMapScout(
     { signal },
   );
   return data.scouted;
+}
+
+export async function requestAiCharacterChat(
+  params: {
+    worldTitle: string;
+    character: CastMember;
+    playerMessage: string;
+    recentChat: CharacterChatMessage[];
+    worldTime: string;
+    location: string;
+    settings: AppSettings;
+  },
+  signal?: AbortSignal,
+): Promise<{
+  reply: string;
+  emotion: EmotionKey;
+  trustDelta: number;
+  respectDelta: number;
+  suspicionDelta: number;
+  memorySummary: string;
+  model?: string;
+}> {
+  const { character, worldTitle, playerMessage, recentChat, worldTime, location, settings } = params;
+  const memories = (character.characterMemories || [])
+    .slice(-8)
+    .map((m) => m.summary);
+  const knowledgeFacts = (character.knowledgeFacts || [])
+    .slice(-6)
+    .map((kf) => `[${kf.factStatus === 'rumor' ? 'ข่าวลือ' : 'ข้อเท็จจริง'}] ${kf.fact}`);
+
+  return postJson(
+    '/api/gemini/character-chat',
+    {
+      worldTitle,
+      character: {
+        name: character.name,
+        role: character.role,
+        voiceTone: character.voiceTone,
+        traits: character.personalityTraits || [],
+        shortTermGoal: character.goals?.shortTerm || '',
+        currentActivity: character.currentActivity || '',
+        memories: memories.length > 0 ? memories : character.trustNotes || [],
+        knowledgeFacts,
+      },
+      playerMessage,
+      recentChat: recentChat.slice(-6).map((m) => ({ sender: m.sender, text: m.text })),
+      worldTime,
+      location,
+      settings,
+    },
+    { signal, timeoutMs: 30000 },
+  );
 }

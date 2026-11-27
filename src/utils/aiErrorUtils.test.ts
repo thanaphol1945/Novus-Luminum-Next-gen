@@ -6,6 +6,7 @@ import {
   isClientAbortedError,
   isGeminiFallbackEligibleError,
   isGeminiPermanentKeyError,
+  isQuotaExhaustedError,
   isTransientAiError,
   resolveApiErrorPayload,
 } from './aiErrorUtils';
@@ -44,8 +45,21 @@ test('formatAiErrorSummary extracts clean single-line summary from nested Gemini
 
 test('transient 503 high demand error is classified as transient and eligible for fallback, not permanent key error', () => {
   assert.equal(isTransientAiError(SAMPLE_503_GEMINI_ERROR), true);
+  assert.equal(isQuotaExhaustedError(SAMPLE_503_GEMINI_ERROR), false);
   assert.equal(isGeminiPermanentKeyError(SAMPLE_503_GEMINI_ERROR), false);
   assert.equal(isGeminiFallbackEligibleError(SAMPLE_503_GEMINI_ERROR), true);
+});
+
+test('429 RESOURCE_EXHAUSTED is NOT retried as transient and returns 429 cooldown payload', () => {
+  const err429 = new Error('{"error":{"code":429,"status":"RESOURCE_EXHAUSTED","message":"Quota exceeded"}}');
+  assert.equal(isQuotaExhaustedError(err429), true);
+  assert.equal(isTransientAiError(err429), false);
+  assert.equal(isGeminiFallbackEligibleError(err429), true);
+
+  const payload = resolveApiErrorPayload(err429);
+  assert.equal(payload.status, 429);
+  assert.equal(payload.code, 'RATE_LIMITED');
+  assert.ok((payload.retryAfterMs || 0) >= 60_000);
 });
 
 test('resolveApiErrorPayload maps Gemini 503 high demand cleanly to status 503 AI_SERVICE_BUSY', () => {
@@ -71,4 +85,26 @@ test('computeRetryDelayMs grows exponentially within safe cap', () => {
   assert.equal(d0, 900);
   assert.equal(d1, 1800);
   assert.equal(d3, 4500);
+});
+
+test('formatAiErrorSummary and resolveApiErrorPayload handle multi-provider keys and response_format 400 safely', () => {
+  const multiSecret = new Error(
+    'Failed gsk_AbCdEf1234567890 and sk-or-v1-AbCdEf1234567890 with Bearer my_secret_token_999',
+  );
+  const summary = formatAiErrorSummary(multiSecret);
+  assert.doesNotMatch(summary, /gsk_AbCd/);
+  assert.doesNotMatch(summary, /sk-or-v1/);
+  assert.doesNotMatch(summary, /my_secret_token/);
+  assert.match(summary, /Bearer \[REDACTED_KEY\]/);
+
+  const rfErr = new Error('HTTP 400: response_format json_object is not supported on this model');
+  assert.equal(isGeminiPermanentKeyError(rfErr), false);
+
+  const noKeysPayload = resolveApiErrorPayload(new Error('NO_CONFIGURED_AI_PROVIDERS'));
+  assert.equal(noKeysPayload.status, 503);
+  assert.equal(noKeysPayload.code, 'MISSING_API_KEY');
+
+  const allCoolPayload = resolveApiErrorPayload(new Error('ALL_PROVIDERS_COOLDOWN'));
+  assert.equal(allCoolPayload.status, 429);
+  assert.equal(allCoolPayload.code, 'RATE_LIMITED');
 });

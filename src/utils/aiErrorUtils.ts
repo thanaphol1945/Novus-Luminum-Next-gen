@@ -3,6 +3,7 @@ export interface ApiErrorPayload {
   error: string;
   code: string;
   detail?: string;
+  retryAfterMs?: number;
 }
 
 function tryExtractNestedErrorFields(
@@ -49,7 +50,13 @@ function tryExtractNestedErrorFields(
 }
 
 export function redactApiKeys(text: string): string {
-  return text.replace(/AIza[0-9A-Za-z_-]{10,}/g, '[REDACTED_KEY]');
+  return text
+    .replace(/AIza[0-9A-Za-z_-]{10,}/g, '[REDACTED_KEY]')
+    .replace(/gsk_[0-9A-Za-z_-]{10,}/g, '[REDACTED_KEY]')
+    .replace(/sk-or-(?:v1-)?[0-9A-Za-z_-]{10,}/g, '[REDACTED_KEY]')
+    .replace(/\bcsk-[0-9A-Za-z_-]{10,}/g, '[REDACTED_KEY]')
+    .replace(/\bsk-[0-9A-Za-z_-]{16,}/g, '[REDACTED_KEY]')
+    .replace(/(Bearer\s+)[0-9A-Za-z._-]{10,}/gi, '$1[REDACTED_KEY]');
 }
 
 export function formatAiErrorSummary(err: unknown, maxLen = 180): string {
@@ -68,7 +75,6 @@ export function formatAiErrorSummary(err: unknown, maxLen = 180): string {
     }
   }
 
-  // Fallback for truncated or non-JSON error strings: strip JSON punctuation noise
   const compact = redacted
     .replace(/\\n/g, ' ')
     .replace(/[\r\n\t]+/g, ' ')
@@ -87,26 +93,40 @@ export function isClientAbortedError(err: unknown, signal?: AbortSignal): boolea
 
 export function isTimeoutError(err: unknown): boolean {
   const msg = err instanceof Error ? err.message : String(err || '');
-  return /GEMINI_TIMEOUT|POLLINATIONS_TIMEOUT|ETIMEDOUT|TimeoutError|timed out/i.test(msg);
+  return /GEMINI_TIMEOUT|PROVIDER_TIMEOUT|AI_TIMEOUT|ETIMEDOUT|TimeoutError|timed out/i.test(msg);
+}
+
+export function isQuotaExhaustedError(err: unknown): boolean {
+  const msg = err instanceof Error ? err.message : String(err || '');
+  return /\b429\b|RESOURCE_EXHAUSTED|GEMINI_QUOTA_COOLDOWN|PROVIDER_QUOTA_COOLDOWN|ALL_PROVIDERS_COOLDOWN|quota exceeded|rateLimitExceeded|rate_limit_exceeded|Too Many Requests/i.test(
+    msg,
+  );
 }
 
 export function isTransientAiError(err: unknown): boolean {
+  if (isQuotaExhaustedError(err)) return false;
   const msg = err instanceof Error ? err.message : String(err || '');
-  return /429|RESOURCE_EXHAUSTED|503|UNAVAILABLE|high demand|overloaded|500|502|504|408|INTERNAL|ECONNRESET|ETIMEDOUT|TimeoutError|fetch failed|network/i.test(
+  return /503|UNAVAILABLE|high demand|overloaded|500|502|504|408|INTERNAL|ECONNRESET|ETIMEDOUT|TimeoutError|fetch failed|network/i.test(
     msg,
   );
 }
 
 export function isGeminiPermanentKeyError(err: unknown): boolean {
   const msg = err instanceof Error ? err.message : String(err || '');
-  return /MISSING_GEMINI_API_KEY|free tier is not available|ACCESS_TOKEN_SCOPE_INSUFFICIENT|PERMISSION_DENIED|API_KEY_INVALID|"status"\s*:\s*(400|403)\b|\bHTTP\s*(400|403)\b|\bstatus\s+(400|403)\b|\((400|403)\)/i.test(
+  if (/response_format|json_object/i.test(msg)) return false;
+  return /MISSING_GEMINI_API_KEY|MISSING_PROVIDER_API_KEY|NO_CONFIGURED_AI_PROVIDERS|free tier is not available|ACCESS_TOKEN_SCOPE_INSUFFICIENT|PERMISSION_DENIED|API_KEY_INVALID|invalid_api_key|Incorrect API key|Authentication Fails|"status"\s*:\s*(400|401|403)\b|\bHTTP\s*(400|401|403)\b|\bstatus\s+(400|401|403)\b|\((400|401|403)\)/i.test(
     msg,
   );
 }
 
 export function isGeminiFallbackEligibleError(err: unknown, signal?: AbortSignal): boolean {
   if (isClientAbortedError(err, signal)) return false;
-  if (isGeminiPermanentKeyError(err) || isTimeoutError(err) || isTransientAiError(err)) {
+  if (
+    isGeminiPermanentKeyError(err) ||
+    isQuotaExhaustedError(err) ||
+    isTimeoutError(err) ||
+    isTransientAiError(err)
+  ) {
     return true;
   }
   const msg = err instanceof Error ? err.message : String(err || '');
@@ -124,18 +144,34 @@ export function resolveApiErrorPayload(err: unknown): ApiErrorPayload {
   const safeMsg = redactApiKeys(rawMsg);
   const summary = formatAiErrorSummary(err, 220);
 
-  if (safeMsg === 'MISSING_GEMINI_API_KEY') {
+  if (safeMsg === 'OFFLINE_MODE_REQUESTED') {
     return {
       status: 503,
-      error: 'ยังไม่ได้ตั้งค่า GEMINI_API_KEY กรุณาตรวจสอบในเมนู Settings > Secrets',
+      error: 'กำลังใช้งาน Offline Template Engine ตามที่ตั้งค่าไว้',
+      code: 'OFFLINE_MODE',
+    };
+  }
+  if (safeMsg === 'NO_CONFIGURED_AI_PROVIDERS' || safeMsg === 'MISSING_GEMINI_API_KEY') {
+    return {
+      status: 503,
+      error: 'ยังไม่ได้ตั้งค่าคีย์ Free AI บนเซิร์ฟเวอร์ ระบบจะสลับไปใช้ Offline Narrative Engine อัตโนมัติ',
       code: 'MISSING_API_KEY',
+    };
+  }
+  if (safeMsg === 'ALL_PROVIDERS_COOLDOWN') {
+    return {
+      status: 429,
+      error:
+        'โมเดล Free Tier ทุกตัวที่ตั้งค่าไว้อยู่ในช่วง Cooldown ชั่วคราว ระบบจะเล่นต่อผ่าน Offline Engine อัตโนมัติ',
+      code: 'RATE_LIMITED',
+      retryAfterMs: 60_000,
     };
   }
   if (/free tier is not available/i.test(safeMsg)) {
     return {
       status: 403,
       error:
-        'โปรเจกต์ของ GEMINI_API_KEY นี้ยังไม่ได้เปิดใช้งาน Free Tier กรุณาตรวจสอบหรือเปลี่ยน API Key ใน Settings > Secrets (หรือสลับเป็นโหมดออฟไลน์ชั่วคราว)',
+        'โปรเจกต์ของ API Key นี้ยังไม่ได้เปิดใช้งาน Free Tier ระบบจะเล่นต่อผ่าน Offline Engine อัตโนมัติ',
       code: 'FREE_TIER_UNAVAILABLE',
       detail: summary,
     };
@@ -143,73 +179,55 @@ export function resolveApiErrorPayload(err: unknown): ApiErrorPayload {
   if (/ACCESS_TOKEN_SCOPE_INSUFFICIENT/i.test(safeMsg)) {
     return {
       status: 403,
-      error:
-        'ไม่พบ GEMINI_API_KEY ที่ใช้งานได้ในระบบ (กรุณาตรวจสอบการตั้งค่า GEMINI_API_KEY ใน Settings > Secrets)',
+      error: 'ไม่พบ API Key ที่ใช้งานได้ ระบบจะสลับไปใช้ Offline Engine อัตโนมัติ',
       code: 'MISSING_OR_INVALID_KEY_SCOPE',
       detail: summary,
     };
   }
-  if (/403|PERMISSION_DENIED/i.test(safeMsg)) {
+  if (/401|403|PERMISSION_DENIED|Authentication Fails|invalid_api_key/i.test(safeMsg)) {
     return {
       status: 403,
-      error:
-        'API Key ไม่มีสิทธิ์ใช้งานโมเดลนี้ กรุณาตรวจสอบที่ Settings > Secrets หรือสลับเป็นโหมดออฟไลน์ชั่วคราว',
+      error: 'API Key ไม่มีสิทธิ์ใช้งานโมเดลนี้ ระบบจะสลับไปใช้ Offline Engine อัตโนมัติ',
       code: 'PERMISSION_DENIED',
       detail: summary,
     };
   }
-  if (/GEMINI_TIMEOUT|POLLINATIONS_TIMEOUT|ETIMEDOUT|TimeoutError|timed out/i.test(safeMsg)) {
+  if (isQuotaExhaustedError(err)) {
     return {
-      status: 504,
+      status: 429,
       error:
-        'AI ตอบสนองช้าเกินเวลาที่กำหนดทั้งระบบหลักและระบบสำรอง กรุณากด "ลองใหม่" หรือปรับระดับ Thinking เป็น "ตอบไว"',
-      code: 'AI_TIMEOUT',
+        'โควตา Free Tier เต็มชั่วคราว ระบบเข้าสู่ช่วง Cooldown และสลับไปใช้ Offline Engine อัตโนมัติ',
+      code: 'RATE_LIMITED',
       detail: summary,
+      retryAfterMs: 90_000,
     };
   }
-  if (/POLLINATIONS_RATE_LIMITED|POLLINATIONS_COOLDOWN|POLLINATIONS_UPSTREAM_503/i.test(safeMsg)) {
+  if (isTimeoutError(err)) {
     return {
-      status: 503,
-      error: 'ระบบ AI สำรองกำลังมีผู้ใช้งานหนาแน่นชั่วคราว กรุณารอสักครู่แล้วกด "ลองใหม่" หรือสลับเป็นโหมดออฟไลน์เพื่อเล่นต่อฟรี 100%',
-      code: 'FREE_AI_BUSY',
+      status: 504,
+      error: 'AI ตอบสนองช้าเกินเวลาที่กำหนด สามารถเล่นต่อในโหมดออฟไลน์หรือลองใหม่ภายหลัง',
+      code: 'AI_TIMEOUT',
       detail: summary,
     };
   }
   if (/503|UNAVAILABLE|SERVICE_UNAVAILABLE|high demand|overloaded/i.test(safeMsg)) {
     return {
       status: 503,
-      error:
-        'โมเดล AI กำลังมีผู้ใช้งานหนาแน่นชั่วคราว (503) กรุณารอสักครู่แล้วกด "ลองใหม่" หรือใช้โหมด AI สำรอง/ออฟไลน์',
+      error: 'โมเดล Free Tier กำลังมีผู้ใช้งานหนาแน่นชั่วคราว (503) ระบบพร้อมสลับไปใช้โหมดออฟไลน์',
       code: 'AI_SERVICE_BUSY',
-      detail: summary,
-    };
-  }
-  if (/POLLINATIONS_/i.test(safeMsg)) {
-    return {
-      status: 502,
-      error: 'ระบบ AI ทั้งหลักและสำรองขัดข้องชั่วคราว กรุณากด "ลองใหม่" หรือสลับเป็นโหมดออฟไลน์',
-      code: 'FREE_AI_UPSTREAM_ERROR',
-      detail: summary,
-    };
-  }
-  if (/429|RESOURCE_EXHAUSTED/i.test(safeMsg)) {
-    return {
-      status: 429,
-      error: 'โควตาการใช้งานชั่วคราวเต็มแล้ว กรุณารอสักครู่แล้วลองใหม่อีกครั้ง',
-      code: 'RATE_LIMITED',
       detail: summary,
     };
   }
   if (/400|API_KEY_INVALID/i.test(safeMsg)) {
     return {
       status: 400,
-      error: 'API Key ไม่ถูกต้อง กรุณาตรวจสอบที่ Settings > Secrets',
+      error: 'API Key ไม่ถูกต้อง กรุณาตรวจสอบที่ Settings > Secrets หรือเล่นต่อในโหมดออฟไลน์',
       code: 'INVALID_KEY',
     };
   }
   return {
     status: 502,
-    error: 'ไม่สามารถเชื่อมต่อกับระบบ AI ได้ในขณะนี้ กรุณาลองใหม่อีกครั้งหรือใช้โหมดออฟไลน์',
+    error: 'ไม่สามารถเชื่อมต่อกับผู้ให้บริการ AI ออนไลน์ได้ในขณะนี้ ระบบพร้อมใช้งานโหมดออฟไลน์ฟรี 100%',
     code: 'UPSTREAM_ERROR',
     detail: summary,
   };
