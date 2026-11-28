@@ -1,8 +1,12 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Activity,
   AlertTriangle,
   BookOpen,
   BookText,
+  ChevronDown,
+  ChevronUp,
+  Clock,
   Compass,
   Dices,
   Film,
@@ -70,6 +74,7 @@ import {
   requestAiMapScout,
   requestAiMemorySummary,
   requestAiPortrait,
+  requestAiPortraitWithMeta,
   requestAiSceneCg,
   requestAiStorytellerGenesis,
   requestAiSuggestions,
@@ -107,6 +112,8 @@ import type {
   AppSettings,
   BaseFacilityId,
   BusinessSectorId,
+  CastMember,
+  CharacterChatMessage,
   CitySubLocation,
   DiceCheckResult,
   EmotionKey,
@@ -148,6 +155,7 @@ import {
   applyDynamicQuestUpdates,
   applyNpcKnowledgeReveal,
   applyStatMasteryGains,
+  buildDefaultPersonalityProfile,
   generateNpcFullProfile,
   mergeDiscoveredRaces,
   normalizeStatMastery,
@@ -201,6 +209,7 @@ import {
   normalizeWorldConfig,
   pruneSnapshotsForStorage,
   restoreSessionFromSnapshot,
+  sanitizePortraitMap,
   toFiniteNumber,
 } from './utils/saveCompatibility';
 import {
@@ -213,10 +222,13 @@ import {
   resolveSceneBackdrop,
   syncMapWithTurnLocation,
 } from './utils/storyEngine';
+import { OOC_DIRECTOR_CHIPS, resolveTurnModeAccounting } from './utils/oocTurnPolicy';
 import { getVisibleStoryTabs } from './utils/storytellerVisibility';
 import {
   applyCharacterModeInteraction,
+  clearCharacterChatThread,
   performPrivateChatAction,
+  rewindCharacterChatLastTurn,
   type PrivateChatSpecialAction,
 } from './utils/characterModeEngine';
 import { recordWitnessedEvent } from './utils/characterMemory/memoryEngine';
@@ -226,7 +238,11 @@ import {
   setConsequenceFlag,
   type PoliticalIncidentKind,
 } from './utils/consequenceEngine/consequenceEngine';
-import { createInitialWorldClock, formatWorldClockThai } from './utils/worldClock/worldClock';
+import {
+  createInitialWorldClock,
+  formatWorldClockThai,
+  getWeatherLabelThai,
+} from './utils/worldClock/worldClock';
 import { recordWorldEvent } from './utils/worldEvents/worldEventsEngine';
 import { runWorldTick } from './utils/worldTick/worldTick';
 import { toggleEquipAchievementPerk } from './utils/achievements/perkEngine';
@@ -340,6 +356,7 @@ export default function App() {
     setSaves,
     portraitImages,
     setPortraitImages,
+    getPortraitsForSessionId,
     playViewMode,
     setPlayViewMode,
     favoriteWorldIds,
@@ -366,6 +383,72 @@ export default function App() {
   const [isRecoveringAi, setIsRecoveringAi] = useState(false);
   const [selectedCharModeId, setSelectedCharModeId] = useState<string | null>(null);
   const [isSendingCharChat, setIsSendingCharChat] = useState(false);
+  const [charChatError, setCharChatError] = useState<string | null>(null);
+  const [showSimHud, setShowSimHud] = useState(false);
+
+  const updatePortraitForSession = (
+    charKey: string,
+    dataUrl: string | null,
+    targetSessionId?: string,
+  ) => {
+    const resolvedSessionId = targetSessionId || session.sessionId;
+    setPortraitImages((prev) => {
+      const next = { ...prev };
+      if (dataUrl) {
+        next[charKey] = dataUrl;
+      } else {
+        delete next[charKey];
+      }
+      return next;
+    }, resolvedSessionId);
+
+    setSession((prev) => {
+      if (prev.sessionId !== resolvedSessionId) return prev;
+      if (charKey === 'protagonist') {
+        const nextPortraitUrl =
+          dataUrl ||
+          resolveCharacterAnimePortrait({
+            name: prev.world.protagonist.name,
+            gender: prev.world.protagonist.gender,
+            role: prev.world.protagonist.role,
+            appearance: prev.world.protagonist.appearance,
+            mood: prev.world.protagonist.persona,
+            genre: prev.world.genre,
+          });
+        return {
+          ...prev,
+          world: {
+            ...prev.world,
+            protagonist: {
+              ...prev.world.protagonist,
+              portraitUrl: nextPortraitUrl,
+            },
+          },
+        };
+      }
+      return {
+        ...prev,
+        cast: prev.cast.map((c) => {
+          if (c.id !== charKey) return c;
+          const nextPortraitUrl =
+            dataUrl ||
+            resolveCharacterAnimePortrait({
+              name: c.name,
+              gender: c.gender,
+              role: c.role,
+              appearance: c.appearance,
+              mood: c.mood,
+              genre: prev.world.genre,
+            });
+          return {
+            ...c,
+            portraitUrl: nextPortraitUrl,
+            pendingAiPortrait: false,
+          };
+        }),
+      };
+    });
+  };
 
   useEffect(() => {
     savePendingOutbox(pendingOutbox);
@@ -660,6 +743,16 @@ export default function App() {
     speakIndex(0);
   };
 
+  const handleSpeakCharacterChatMsg = (character: CastMember, msg: CharacterChatMessage) => {
+    handleSpeakThai({
+      id: msg.id,
+      sender: 'narrator',
+      turn: session.turn,
+      text: msg.text,
+      emotion: msg.emotion || character.currentEmotion || 'neutral',
+    });
+  };
+
   const handlePreviewVoiceTone = (voiceTone: VoiceToneId, speakerLabel: string) => {
     const profile = getVoiceToneProfile(voiceTone);
     if (typeof window === 'undefined' || !('speechSynthesis' in window)) {
@@ -748,7 +841,7 @@ export default function App() {
           }
         : world;
     const baseSession = createInitialSession(effectiveWorld);
-    setPortraitImages({});
+    setCharChatError(null);
     setActiveTab('play');
     setStoryTab('stage');
 
@@ -812,7 +905,7 @@ export default function App() {
         mode: freeMode,
         priority: 'story',
         autoRetryShortCooldown: true,
-        maxAutoRetries: 1,
+        maxAutoRetries: 2,
         signal: controller.signal,
         remoteCall: () =>
           requestAiDynamicOpening(
@@ -1042,6 +1135,11 @@ export default function App() {
     nextTurn: number,
   ): SessionState => {
     const snapshot = createSnapshot(base, base.messages.length);
+    const turnPolicy = resolveTurnModeAccounting(
+      userMessage.mode || 'ic',
+      result,
+      userMessage.text,
+    );
     const delta = result.rpgDelta || {};
     let nextRpg: RpgState = {
       ...base.rpg,
@@ -1065,7 +1163,7 @@ export default function App() {
       Math.min(nextRpg.maxMp, nextRpg.mp + Math.round(toFiniteNumber(delta.mpDelta, 0))),
     );
     nextRpg.gold = Math.max(0, nextRpg.gold + Math.round(toFiniteNumber(delta.goldDelta, 0)));
-    nextRpg.xp = Math.max(0, nextRpg.xp + Math.max(0, Math.round(toFiniteNumber(delta.xpDelta, 0))));
+    nextRpg.xp = Math.max(0, nextRpg.xp + turnPolicy.effectiveXpDelta);
 
     while (nextRpg.xp >= nextRpg.xpToNext) {
       nextRpg.xp -= nextRpg.xpToNext;
@@ -1078,7 +1176,7 @@ export default function App() {
       nextRpg.mp = nextRpg.maxMp;
     }
 
-    if (delta.statGains) {
+    if (!turnPolicy.isOoc && delta.statGains) {
       for (const key of ['str', 'agi', 'int', 'cha', 'lck'] as const) {
         const gain = Math.round(toFiniteNumber(delta.statGains[key], 0));
         if (gain !== 0) {
@@ -1087,19 +1185,8 @@ export default function App() {
       }
     }
 
-    // Usage-based Stat Mastery progression
-    const masteryInputs: Array<{ stat: keyof RpgStats; amount: number; reason?: string }> =
-      Array.isArray(result.statMasteryGains) && result.statMasteryGains.length > 0
-        ? result.statMasteryGains
-        : result.dungeonMindCheck?.stat
-          ? [
-              {
-                stat: result.dungeonMindCheck.stat,
-                amount: result.dungeonMindCheck.passed ? 24 : 16,
-                reason: result.dungeonMindCheck.reason,
-              },
-            ]
-          : [];
+    // Usage-based Stat Mastery progression (disabled on OOC Director beats)
+    const masteryInputs = turnPolicy.effectiveStatMasteryGains;
 
     if (masteryInputs.length > 0) {
       const masteryRes = applyStatMasteryGains(nextRpg, masteryInputs);
@@ -1129,10 +1216,10 @@ export default function App() {
       }
     }
 
-    // Apply Skill Mastery gains from TurnResult + active skill callouts in user input
+    // Apply Skill Mastery gains from TurnResult + active skill callouts in user input (IC only)
     const creditedSkillIds = new Set<string>();
-    if (Array.isArray(result.skillMasteryGains)) {
-      for (const sm of result.skillMasteryGains) {
+    if (turnPolicy.allowPassiveSkillMastery) {
+      for (const sm of turnPolicy.effectiveSkillMasteryGains) {
         const idx = nextRpg.skills.findIndex(
           (s) =>
             (sm.skillId && s.id === sm.skillId) ||
@@ -1148,17 +1235,17 @@ export default function App() {
           creditedSkillIds.add(res.skill.id);
         }
       }
-    }
-    const usedSkillMatch = userMessage.text.match(/ใช้สกิล\s*"([^"]+)"/);
-    if (usedSkillMatch?.[1]) {
-      const idx = nextRpg.skills.findIndex((s) => s.name === usedSkillMatch[1]);
-      if (idx >= 0 && !creditedSkillIds.has(nextRpg.skills[idx].id)) {
-        const res = grantSkillMastery(nextRpg.skills[idx], 26, { incrementUse: true });
-        nextRpg.skills[idx] = res.skill;
+      const usedSkillMatch = userMessage.text.match(/ใช้สกิล\s*"([^"]+)"/);
+      if (usedSkillMatch?.[1]) {
+        const idx = nextRpg.skills.findIndex((s) => s.name === usedSkillMatch[1]);
+        if (idx >= 0 && !creditedSkillIds.has(nextRpg.skills[idx].id)) {
+          const res = grantSkillMastery(nextRpg.skills[idx], 26, { incrementUse: true });
+          nextRpg.skills[idx] = res.skill;
+        }
+      } else if (creditedSkillIds.size === 0 && nextRpg.skills[0]) {
+        const res = grantSkillMastery(nextRpg.skills[0], 10, { incrementUse: false });
+        nextRpg.skills[0] = res.skill;
       }
-    } else if (creditedSkillIds.size === 0 && nextRpg.skills[0]) {
-      const res = grantSkillMastery(nextRpg.skills[0], 10, { incrementUse: false });
-      nextRpg.skills[0] = res.skill;
     }
 
     // Overhauled Dynamic Quests
@@ -1516,12 +1603,18 @@ export default function App() {
       base.protagonistEmotion ||
       'neutral';
 
-    const personalityRes = applyDynamicPersonalityShifts(
-      base.world.protagonist.personalityProfile,
-      result.protagonistTraitShifts,
-      nextTurn,
-      userMessage.text,
-    );
+    const personalityRes = turnPolicy.allowTraitShifts
+      ? applyDynamicPersonalityShifts(
+          base.world.protagonist.personalityProfile,
+          result.protagonistTraitShifts,
+          nextTurn,
+          userMessage.text,
+        )
+      : {
+          profile:
+            base.world.protagonist.personalityProfile ||
+            buildDefaultPersonalityProfile(base.world.protagonist.persona),
+        };
 
     const nextProtagonistRaw = {
       ...base.world.protagonist,
@@ -1565,7 +1658,9 @@ export default function App() {
         protagonist: nextProtagonist,
       },
       turn: nextTurn,
-      turnsInEpisode: base.turnsInEpisode + 1,
+      turnsInEpisode: turnPolicy.advanceEpisodeTurn
+        ? base.turnsInEpisode + 1
+        : base.turnsInEpisode,
       lastPlayedAt: nowIso,
       totalTurnsPlayed: (base.totalTurnsPlayed || base.turn) + 1,
       currentChapterTitle: `บทที่ ${base.episodeNumber}: ${nextLocation.split('—')[0].trim()}`,
@@ -1675,12 +1770,7 @@ export default function App() {
     };
 
     // Living World 10-step WorldTick progression
-    const minutesToAdvance =
-      typeof result.worldTimeAdvanceMinutes === 'number' && result.worldTimeAdvanceMinutes > 0
-        ? result.worldTimeAdvanceMinutes
-        : userMessage.mode === 'ooc'
-          ? 5
-          : 25;
+    const minutesToAdvance = turnPolicy.worldMinutesToAdvance;
     const { nextSession: tickedSession } = runWorldTick(preTickSession, minutesToAdvance, {
       reason: 'player_turn',
     });
@@ -2043,7 +2133,8 @@ export default function App() {
               throw streamErr;
             }
             setStreamingText('');
-            setStreamStatusLabel('สตรีมใช้เวลานานเกินกำหนด กำลังสลับไปโหมดตอบรับด่วน...');
+            setStreamStatusLabel('สตรีมใช้เวลานานเกินกำหนด กำลังเว้นจังหวะแล้วสลับไปโหมดตอบรับด่วน...');
+            await aiRequestManager.waitRetryBackoff(1_500, controller.signal);
             return await requestAiTurn(
               baseSession,
               cleanText,
@@ -2103,19 +2194,7 @@ export default function App() {
             .then((res) => {
               if (!res.data) return;
               const aiUrl = res.data;
-              setPortraitImages((prev) => ({ ...prev, [npc.id]: aiUrl }));
-              setSession((curr) =>
-                curr.sessionId !== targetSessId
-                  ? curr
-                  : {
-                      ...curr,
-                      cast: curr.cast.map((c) =>
-                        c.id === npc.id
-                          ? { ...c, portraitUrl: aiUrl, pendingAiPortrait: false }
-                          : c,
-                      ),
-                    },
-              );
+              updatePortraitForSession(npc.id, aiUrl, targetSessId);
             })
             .catch(() => {});
         }
@@ -2518,7 +2597,7 @@ export default function App() {
         mode: freeMode,
         priority: 'story',
         autoRetryShortCooldown: true,
-        maxAutoRetries: 1,
+        maxAutoRetries: 2,
         signal: controller.signal,
         remoteCall: () => requestAiStorytellerGenesis(genesisInput, settings, controller.signal),
       });
@@ -2597,7 +2676,7 @@ export default function App() {
       };
       const synthesizedWorld = normalizeWorldConfig(synthesizedWorldRaw);
 
-      setPortraitImages({});
+      setCharChatError(null);
       const baseNewSession = createInitialSession(synthesizedWorld);
       const nextLoc = opening.location || synthesizedWorld.location || baseNewSession.location;
       const nextMood = opening.mood || baseNewSession.mood;
@@ -2961,6 +3040,7 @@ export default function App() {
         if (!parsed.world || !Array.isArray(parsed.messages)) {
           throw new Error('ไฟล์เซฟไม่ถูกต้อง');
         }
+        setCharChatError(null);
         setSession(normalizeSession(parsed));
         setActiveTab('play');
         setStoryTab('stage');
@@ -3794,8 +3874,14 @@ export default function App() {
   const handleResumeHistory = (item: PlayHistoryItem) => {
     stopSpeech();
     setEditingFeedMsgId(null);
+    setCharChatError(null);
+    const savedPortraits = sanitizePortraitMap(item.session.portraitImages);
+    const bucketPortraits = getPortraitsForSessionId(item.session.sessionId);
+    const mergedPortraits =
+      Object.keys(savedPortraits).length > 0 ? savedPortraits : bucketPortraits;
     const resumed = normalizeSession({
       ...item.session,
+      portraitImages: mergedPortraits,
       lastPlayedAt: new Date().toISOString(),
     });
     setSession(resumed);
@@ -3807,14 +3893,24 @@ export default function App() {
   const handleBranchHistory = (item: PlayHistoryItem) => {
     stopSpeech();
     setEditingFeedMsgId(null);
+    setCharChatError(null);
     const nowIso = new Date().toISOString();
+    const sourcePortraits =
+      Object.keys(sanitizePortraitMap(item.session.portraitImages)).length > 0
+        ? sanitizePortraitMap(item.session.portraitImages)
+        : getPortraitsForSessionId(item.session.sessionId);
+    const branchedSessionId = `sess-branch-${Date.now()}`;
     const branched = normalizeSession({
       ...item.session,
-      sessionId: `sess-branch-${Date.now()}`,
+      sessionId: branchedSessionId,
+      portraitImages: sourcePortraits,
       createdAt: nowIso,
       lastPlayedAt: nowIso,
       currentChapterTitle: `${item.currentChapterTitle} (สายแยก)`,
     });
+    if (Object.keys(sourcePortraits).length > 0) {
+      setPortraitImages(sourcePortraits, branchedSessionId);
+    }
     setSession(branched);
     setActiveTab('play');
     setStoryTab('stage');
@@ -3917,38 +4013,31 @@ export default function App() {
           variantOffset: nextVariant,
           excludeUrls,
         });
+      const targetSessId = session.sessionId;
       const res = await aiRequestManager.execute({
         mode: freeMode,
         priority: 'interactive',
-        coalesceKey: `portrait:manual:${session.sessionId}:${charKey}`,
+        coalesceKey: `portrait:manual:${targetSessId}:${charKey}`,
         remoteCall: () =>
-          requestAiPortrait(
+          requestAiPortraitWithMeta(
             { ...target, genre: session.world.genre, matureMode: Boolean(session.matureMode) },
             settings,
           ),
       });
 
-      const resolvedImageUrl = res.data || curatedPortrait();
+      const aiImageUrl = res.data?.imageUrl || null;
+      const resolvedImageUrl = aiImageUrl || curatedPortrait();
 
-      setPortraitImages((prev) => ({ ...prev, [charKey]: resolvedImageUrl }));
-      if (charKey !== 'protagonist') {
-        setSession((prev) => ({
-          ...prev,
-          cast: prev.cast.map((c) =>
-            c.id === charKey
-              ? { ...c, portraitUrl: resolvedImageUrl, pendingAiPortrait: false }
-              : c,
-          ),
-        }));
-      }
+      updatePortraitForSession(charKey, resolvedImageUrl, targetSessId);
       clearAiError();
       soundEngine.playItemUse(settings.sfxEnabled);
-      showToast(
-        res.data
-          ? `วาดภาพอนิเมะ "${target.name}" ด้วย AI เรียบร้อยแล้ว`
-          : `เปลี่ยนภาพอนิเมะ "${target.name}" จากคลังภาพอนิเมะเรียบร้อยแล้ว`,
-        'success',
-      );
+      if (aiImageUrl) {
+        showToast(`วาดภาพอนิเมะ "${target.name}" ด้วย AI เรียบร้อยแล้ว`, 'success');
+      } else if (res.data?.errorDetail) {
+        showToast(`${res.data.errorDetail} (สลับภาพจากคลังให้แล้ว)`, 'info');
+      } else {
+        showToast(`เปลี่ยนภาพอนิเมะ "${target.name}" จากคลังภาพอนิเมะเรียบร้อยแล้ว`, 'success');
+      }
     } catch (err) {
       reportAiError(err, 'วาดภาพตัวละครด้วย AI ไม่สำเร็จ', () => {
         handleAiPaintPortrait(charKey);
@@ -4616,28 +4705,34 @@ export default function App() {
     showToast(`${label} · ${report.worldTimeLabel} (${eventNote})`, 'info');
   };
 
-  const handleSendCharacterModeMessage = async (characterId: string, text: string) => {
+  const handleSendCharacterModeMessage = async (
+    characterId: string,
+    text: string,
+    baseOverride?: SessionState,
+  ) => {
     const clean = text.trim();
+    const activeSession = baseOverride || session;
     if (!clean || isSendingCharChat) return;
-    const target = session.cast.find((c) => c.id === characterId);
+    const target = activeSession.cast.find((c) => c.id === characterId);
     if (!target) return;
 
+    setCharChatError(null);
     setIsSendingCharChat(true);
     try {
       const freeMode = resolveNormalizedFreeMode(settings);
-      const clock = session.worldClock || createInitialWorldClock(session.world);
+      const clock = activeSession.worldClock || createInitialWorldClock(activeSession.world);
       const worldTime = formatWorldClockThai(clock);
       const res = await aiRequestManager.execute({
         mode: freeMode,
         priority: 'interactive',
         remoteCall: async () => {
           const remote = await requestAiCharacterChat({
-            worldTitle: session.world.title,
+            worldTitle: activeSession.world.title,
             character: target,
             playerMessage: clean,
-            recentChat: session.characterChats?.[characterId] || [],
+            recentChat: activeSession.characterChats?.[characterId] || [],
             worldTime,
-            location: session.location,
+            location: activeSession.location,
             settings,
           });
           return {
@@ -4652,18 +4747,58 @@ export default function App() {
         },
       });
 
-      const updated = applyCharacterModeInteraction(session, characterId, clean, res.data);
+      const updated = applyCharacterModeInteraction(activeSession, characterId, clean, res.data);
       const { nextSession: ticked } = runWorldTick(updated, 10, { reason: 'player_turn' });
-      setSession(applyMilestoneAchievements(ticked));
+      const finalSess = applyMilestoneAchievements(ticked);
+      setSession(finalSess);
       soundEngine.playAffinityChange(settings.sfxEnabled, res.data.trustDelta + res.data.friendshipDelta);
       if (res.data.memoryCreated) {
         showToast(`บันทึกความทรงจำร่วมกับ ${target.name} แล้ว`, 'success');
       }
+      if (settings.ttsAutoPlay) {
+        const lastNpcMsg = (finalSess.characterChats?.[characterId] || []).slice(-1)[0];
+        if (lastNpcMsg && lastNpcMsg.sender === 'npc') {
+          handleSpeakCharacterChatMsg(target, lastNpcMsg);
+        }
+      }
     } catch (err) {
-      reportAiError(err, 'ไม่สามารถส่งข้อความใน Character Mode ได้');
+      const msg = err instanceof Error ? err.message : 'ไม่สามารถส่งข้อความใน Character Mode ได้';
+      setCharChatError(msg);
+      reportAiError(err, 'ไม่สามารถส่งข้อความใน Character Mode ได้', () => {
+        void handleSendCharacterModeMessage(characterId, clean, activeSession);
+      });
     } finally {
       setIsSendingCharChat(false);
     }
+  };
+
+  const handleRetryCharacterChatLast = async (characterId: string) => {
+    if (isSendingCharChat) return;
+    const rewound = rewindCharacterChatLastTurn(session, characterId);
+    if (!rewound.ok || !rewound.lastPlayerText) {
+      showToast('ยังไม่มีข้อความล่าสุดให้ลองตอบใหม่', 'info');
+      return;
+    }
+    setSession(rewound.session);
+    await handleSendCharacterModeMessage(characterId, rewound.lastPlayerText, rewound.session);
+  };
+
+  const handleRewindCharacterChat = (characterId: string) => {
+    if (isSendingCharChat) return;
+    stopSpeech();
+    const rewound = rewindCharacterChatLastTurn(session, characterId);
+    if (!rewound.ok) return;
+    setCharChatError(null);
+    setSession(rewound.session);
+    showToast('ย้อนบทสนทนาส่วนตัวล่าสุด 1 รอบแล้ว', 'info');
+  };
+
+  const handleClearCharacterChat = (characterId: string) => {
+    if (isSendingCharChat) return;
+    stopSpeech();
+    setCharChatError(null);
+    setSession(clearCharacterChatThread(session, characterId));
+    showToast('ล้างประวัติแชทตัวต่อตัวของตัวละครนี้แล้ว', 'info');
   };
 
   const handleDuplicateWorld = (world: WorldConfig) => {
@@ -4717,6 +4852,7 @@ export default function App() {
         if (b.customWorlds.length > 0) setCustomWorlds(b.customWorlds);
         if (b.favoriteWorldIds.length > 0) setFavoriteWorldIds(b.favoriteWorldIds);
         if (b.activeSession) {
+          setCharChatError(null);
           setSession(b.activeSession);
           setActiveTab('play');
           setStoryTab('stage');
@@ -5121,60 +5257,101 @@ export default function App() {
         )}
 
         {activeTab === 'play' && (
-          <div className="flex-1 flex flex-col max-w-5xl w-full mx-auto px-4 lg:px-8 py-4 gap-4">
-            {/* Active Story Header & Story Sub-Tabs + Engine Badge */}
-            <div className="flex flex-col gap-3 pb-3 border-b border-white/10">
-              <div className="min-w-0">
-                <div className="flex flex-wrap items-center gap-2">
-                  <div className="text-base sm:text-lg font-semibold text-white">
-                    {session.world.title}
-                  </div>
-                  <span className="text-[11px] font-mono text-emerald-300">· Open-End</span>
-                  <span
-                    data-testid="ai-engine-mode-badge"
-                    className={`rounded-md border px-1.5 py-0.5 text-[10px] font-mono tabular-nums ${
-                      aiRuntime.autoRetrying
-                        ? 'border-amber-400/35 bg-amber-500/10 text-amber-200'
-                        : aiRuntime.cooldownActive
-                          ? 'border-amber-400/35 bg-amber-500/10 text-amber-200'
-                          : aiServerConfigured === false
-                            ? 'border-rose-400/35 bg-rose-500/10 text-rose-200'
-                            : 'border-emerald-400/35 bg-emerald-500/10 text-emerald-200'
-                    }`}
-                  >
-                    {aiRuntime.autoRetrying
-                      ? `กำลังรอส่งซ้ำ${aiRuntime.autoRetryMaxAttempts > 0 ? ` ${aiRuntime.autoRetryAttempt}/${aiRuntime.autoRetryMaxAttempts}` : ''} (${Math.ceil(aiRuntime.autoRetryRemainingMs / 1000)}s)`
-                      : aiRuntime.cooldownActive
-                        ? `AI Cooldown (${Math.ceil(aiRuntime.cooldownRemainingMs / 1000)}s)`
-                        : aiServerConfigured === false
-                          ? 'รอตั้งค่า Free AI Key (Secrets)'
-                          : `${getFreeModelSpec(settings.geminiModel).shortLabel}${
-                              resolveNormalizedFreeMode(settings) === 'auto' &&
-                              aiRuntime.configuredProviders.length > 1
-                                ? ` · +${aiRuntime.configuredProviders.length - 1} ค่ายสำรอง`
-                                : ''
-                            }`}
-                  </span>
-                  {session.matureMode && (
-                    <span className="text-[11px] font-mono font-semibold text-rose-400">
-                      · ADULT 18+ CRIMSON
+          <div className="flex-1 flex flex-col max-w-5xl w-full mx-auto px-4 lg:px-8 py-3 gap-3">
+            {/* Unified Story Header (OOC-focused clean chrome + collapsible Simulation HUD) */}
+            <div className="flex flex-col gap-2.5 pb-2.5 border-b border-white/10">
+              <div className="flex flex-wrap items-start justify-between gap-2">
+                <div className="min-w-0 flex-1">
+                  <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                    <div className="text-base sm:text-lg font-semibold text-white truncate max-w-full">
+                      {session.world.title}
+                    </div>
+                    <span className="text-[11px] font-mono text-emerald-300 whitespace-nowrap">
+                      Open-End
                     </span>
-                  )}
+                    <span
+                      data-testid="ai-engine-mode-badge"
+                      className={`rounded-md border px-1.5 py-0.5 text-[10px] font-mono tabular-nums whitespace-nowrap ${
+                        aiRuntime.autoRetrying
+                          ? 'border-amber-400/35 bg-amber-500/10 text-amber-200'
+                          : aiRuntime.cooldownActive
+                            ? 'border-amber-400/35 bg-amber-500/10 text-amber-200'
+                            : aiServerConfigured === false
+                              ? 'border-rose-400/35 bg-rose-500/10 text-rose-200'
+                              : 'border-emerald-400/35 bg-emerald-500/10 text-emerald-200'
+                      }`}
+                    >
+                      {aiRuntime.autoRetrying
+                        ? `กำลังรอส่งซ้ำ${aiRuntime.autoRetryMaxAttempts > 0 ? ` ${aiRuntime.autoRetryAttempt}/${aiRuntime.autoRetryMaxAttempts}` : ''} (${Math.ceil(aiRuntime.autoRetryRemainingMs / 1000)}s)`
+                        : aiRuntime.cooldownActive
+                          ? `AI Cooldown (${Math.ceil(aiRuntime.cooldownRemainingMs / 1000)}s)`
+                          : aiServerConfigured === false
+                            ? 'รอตั้งค่า Free AI Key (Secrets)'
+                            : `${getFreeModelSpec(settings.geminiModel).shortLabel}${
+                                resolveNormalizedFreeMode(settings) === 'auto' &&
+                                aiRuntime.configuredProviders.length > 1
+                                  ? ` · +${aiRuntime.configuredProviders.length - 1} ค่ายสำรอง`
+                                  : ''
+                              }`}
+                    </span>
+                    {session.matureMode && (
+                      <span className="text-[11px] font-mono font-semibold text-rose-400 whitespace-nowrap">
+                        ADULT 18+ CRIMSON
+                      </span>
+                    )}
+                  </div>
+                  <div className="text-xs text-slate-400 mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                    <span className="font-mono tabular-nums text-[var(--nl-secondary)]">
+                      บทที่ {session.arcNumber}.{session.episodeNumber} · จังหวะ {session.turn}
+                    </span>
+                    <span aria-hidden="true" className="hidden sm:inline">·</span>
+                    <span className="text-slate-300">
+                      {getCurrentRealmAndSubLocation(session).currentRealm?.name || 'แดนหลัก'} ·{' '}
+                      {session.location}
+                    </span>
+                    <span aria-hidden="true" className="hidden sm:inline">·</span>
+                    <span className="font-mono tabular-nums text-slate-500">
+                      เล่นล่าสุด {formatThaiDateTime(session.lastPlayedAt)}
+                    </span>
+                  </div>
                 </div>
-                <div className="text-xs text-slate-400 mt-0.5 flex flex-wrap items-center gap-x-1.5 gap-y-0.5">
-                  <span className="font-mono tabular-nums text-[var(--nl-secondary)]">
-                    บทที่ {session.arcNumber}.{session.episodeNumber} · จังหวะ {session.turn}
-                  </span>
-                  <span aria-hidden="true">·</span>
-                  <span>
-                    {getCurrentRealmAndSubLocation(session).currentRealm?.name || 'แดนหลัก'} ·{' '}
-                    {session.location}
-                  </span>
-                  <span aria-hidden="true">·</span>
-                  <span className="font-mono tabular-nums text-slate-500">
-                    เล่นล่าสุด {formatThaiDateTime(session.lastPlayedAt)}
-                  </span>
-                </div>
+
+                {/* Compact Inline Clock & Simulation HUD Toggle */}
+                {(() => {
+                  const activeClock = session.worldClock || createInitialWorldClock(session.world);
+                  const rippleCount = (session.eventBusLogs || []).length;
+                  return (
+                    <button
+                      type="button"
+                      data-testid="toggle-sim-hud-btn"
+                      aria-expanded={showSimHud}
+                      onClick={() => setShowSimHud((v) => !v)}
+                      className={`inline-flex items-center gap-2 rounded-xl border px-3 py-1.5 text-xs transition-colors shrink-0 whitespace-nowrap ${
+                        showSimHud
+                          ? 'border-[var(--nl-secondary)]/50 bg-[var(--nl-secondary)]/15 text-white'
+                          : 'border-white/10 bg-[var(--nl-surface)] text-slate-200 hover:bg-white/10'
+                      }`}
+                      title="เปิด/ปิดแผงเวลาโลก ฟ้าอากาศ และชีพจรเหตุการณ์"
+                    >
+                      <Clock className="w-3.5 h-3.5 text-amber-300 shrink-0" />
+                      <span className="font-mono tabular-nums hidden sm:inline">
+                        {formatWorldClockThai(activeClock)} · {getWeatherLabelThai(activeClock.weather)}
+                      </span>
+                      <span className="sm:hidden">เวลาโลก</span>
+                      {rippleCount > 0 && (
+                        <span className="inline-flex items-center gap-0.5 font-mono tabular-nums text-[11px] text-sky-300">
+                          <Activity className="w-3 h-3" />
+                          {rippleCount}
+                        </span>
+                      )}
+                      {showSimHud ? (
+                        <ChevronUp className="w-3.5 h-3.5 text-slate-400" />
+                      ) : (
+                        <ChevronDown className="w-3.5 h-3.5 text-slate-400" />
+                      )}
+                    </button>
+                  );
+                })()}
               </div>
 
               <div className="flex flex-wrap items-center gap-2 self-start max-w-full">
@@ -5215,18 +5392,22 @@ export default function App() {
               </div>
             </div>
 
-            <WorldClockBar
-              clock={session.worldClock || createInitialWorldClock(session.world)}
-              onAdvanceTime={handleAdvanceWorldTime}
-              onOpenEventsTab={() => setStoryTab('world_events')}
-              eventCount={(session.worldEventLedger || []).length}
-              disabled={isBusy}
-            />
+            {showSimHud && (
+              <div data-testid="simulation-hud-drawer" className="space-y-2 animate-nl-entry">
+                <WorldClockBar
+                  clock={session.worldClock || createInitialWorldClock(session.world)}
+                  onAdvanceTime={handleAdvanceWorldTime}
+                  onOpenEventsTab={() => setStoryTab('world_events')}
+                  eventCount={(session.worldEventLedger || []).length}
+                  disabled={isBusy}
+                />
 
-            <LiveRippleStrip
-              logs={session.eventBusLogs || []}
-              onJumpToTab={(targetTab) => setStoryTab(targetTab)}
-            />
+                <LiveRippleStrip
+                  logs={session.eventBusLogs || []}
+                  onJumpToTab={(targetTab) => setStoryTab(targetTab)}
+                />
+              </div>
+            )}
 
             {storyTab === 'stage' && (
               <>
@@ -5336,14 +5517,10 @@ export default function App() {
                   setSettings((prev) => ({ ...prev, ambientEnabled: !prev.ambientEnabled }))
                 }
                 onUploadPortrait={(charKey, dataUrl) =>
-                  setPortraitImages((prev) => ({ ...prev, [charKey]: dataUrl }))
+                  updatePortraitForSession(charKey, dataUrl)
                 }
                 onClearPortrait={(charKey) =>
-                  setPortraitImages((prev) => {
-                    const next = { ...prev };
-                    delete next[charKey];
-                    return next;
-                  })
+                  updatePortraitForSession(charKey, null)
                 }
                 onSwitchSpotlight={(charId) =>
                   setSession((prev) => switchSpotlightCharacterInSession(prev, charId))
@@ -5363,6 +5540,7 @@ export default function App() {
                 onSpeakThai={handleSpeakThai}
                 onRerollMessage={handleRerollMessage}
                 onRewindToSnapshot={handleRewindToSnapshot}
+                onEditPlayerTurn={handleEditPlayerTurn}
                 renderFormattedText={renderFormattedStoryText}
               />
             ) : playViewMode === 'manga' ? (
@@ -5428,15 +5606,11 @@ export default function App() {
                     customImageUrl={portraitImages[primaryCast ? primaryCast.id : 'protagonist']}
                     onUploadImage={(dataUrl) => {
                       const key = primaryCast ? primaryCast.id : 'protagonist';
-                      setPortraitImages((prev) => ({ ...prev, [key]: dataUrl }));
+                      updatePortraitForSession(key, dataUrl);
                     }}
                     onClearImage={() => {
                       const key = primaryCast ? primaryCast.id : 'protagonist';
-                      setPortraitImages((prev) => {
-                        const next = { ...prev };
-                        delete next[key];
-                        return next;
-                      });
+                      updatePortraitForSession(key, null);
                     }}
                   />
 
@@ -5987,6 +6161,28 @@ export default function App() {
                     </div>
                   )}
 
+                  {inputMode === 'ooc' && !session.storytellerPendingSetup && (
+                    <div
+                      data-testid="ooc-director-chips"
+                      className="flex flex-wrap items-center gap-1.5 rounded-xl border border-sky-400/20 bg-sky-500/8 px-2.5 py-2"
+                    >
+                      <span className="text-[11px] font-medium text-sky-200 mr-1 whitespace-nowrap">
+                        คำสั่งกำกับด่วน (OOC):
+                      </span>
+                      {OOC_DIRECTOR_CHIPS.map((chip) => (
+                        <button
+                          key={chip.id}
+                          type="button"
+                          disabled={isBusy}
+                          onClick={() => setInputText(chip.prompt)}
+                          className="rounded-lg border border-sky-400/25 bg-black/30 hover:bg-sky-500/20 px-2.5 py-1 text-[11px] text-sky-100 whitespace-nowrap disabled:opacity-40 transition-colors"
+                        >
+                          {chip.label}
+                        </button>
+                      ))}
+                    </div>
+                  )}
+
                   <form
                     onSubmit={(e) => {
                       e.preventDefault();
@@ -6071,15 +6267,7 @@ export default function App() {
                 isBusy={isBusy}
                 onAiPaintProtagonist={() => handleAiPaintPortrait('protagonist')}
                 onSetProtagonistImage={(dataUrl) =>
-                  setPortraitImages((prev) => {
-                    const next = { ...prev };
-                    if (dataUrl) {
-                      next.protagonist = dataUrl;
-                    } else {
-                      delete next.protagonist;
-                    }
-                    return next;
-                  })
+                  updatePortraitForSession('protagonist', dataUrl || null)
                 }
                 onChangeProtagonistVoiceTone={handleChangeProtagonistVoiceTone}
                 onPreviewVoiceTone={handlePreviewVoiceTone}
@@ -6120,15 +6308,7 @@ export default function App() {
                 latestNarratorEmotion={latestNarratorMsg?.emotion || session.protagonistEmotion}
                 primaryCastId={primaryCast?.id || null}
                 onSetPortraitImage={(charId, dataUrl) =>
-                  setPortraitImages((prev) => {
-                    const next = { ...prev };
-                    if (dataUrl) {
-                      next[charId] = dataUrl;
-                    } else {
-                      delete next[charId];
-                    }
-                    return next;
-                  })
+                  updatePortraitForSession(charId, dataUrl || null)
                 }
                 onAiPaintPortrait={handleAiPaintPortrait}
                 onChangeCastVoiceTone={handleChangeCastVoiceTone}
@@ -6467,9 +6647,23 @@ export default function App() {
                 animationsEnabled={settings.animationsEnabled}
                 portraitAnimationSettings={settings.portraitAnimation}
                 selectedCharacterId={selectedCharModeId}
-                onSelectCharacter={setSelectedCharModeId}
+                onSelectCharacter={(cid) => {
+                  setCharChatError(null);
+                  setSelectedCharModeId(cid);
+                }}
                 onSendMessage={handleSendCharacterModeMessage}
                 onSpecialAction={handlePrivateChatSpecialAction}
+                onRetryLast={handleRetryCharacterChatLast}
+                onRewindLast={handleRewindCharacterChat}
+                onClearThread={handleClearCharacterChat}
+                onSpeakMessage={handleSpeakCharacterChatMsg}
+                speakingMsgId={speakingMsgId}
+                onAiPaintPortrait={handleAiPaintPortrait}
+                onUploadPortrait={(charId, url) => updatePortraitForSession(charId, url)}
+                onClearPortrait={(charId) => updatePortraitForSession(charId, null)}
+                paintingPortraitKey={paintingPortraitKey}
+                chatError={charChatError}
+                onDismissError={() => setCharChatError(null)}
                 isSending={isSendingCharChat}
                 onBackToStory={() => setStoryTab('stage')}
               />
@@ -6544,6 +6738,7 @@ export default function App() {
             onUpdateAdultProfile={handleUpdateAdultProfile}
             onSaveSlot={handleSaveSlot}
             onLoadSlot={(slot) => {
+              setCharChatError(null);
               setSession(normalizeSession(slot.session));
               setActiveTab('play');
               setStoryTab('stage');

@@ -458,6 +458,7 @@ export function createSnapshot(session: SessionState, messageIndex: number): Tur
     tension: session.tension,
     sceneKey: session.sceneKey,
     sceneCgUrl: session.sceneCgUrl,
+    portraitImages: session.portraitImages ? { ...session.portraitImages } : undefined,
     matureMode: Boolean(session.matureMode),
     adultProfile: session.adultProfile ? { ...session.adultProfile } : undefined,
     harem: session.harem

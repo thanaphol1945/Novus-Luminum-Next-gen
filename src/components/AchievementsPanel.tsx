@@ -301,6 +301,7 @@ export const AchievementUnlockModal: React.FC<AchievementUnlockModalProps> = ({
           <button
             type="button"
             onClick={onContinue}
+            aria-label="ปิดหน้าต่างความสำเร็จ"
             className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-white/5"
           >
             <X className="w-4 h-4" />

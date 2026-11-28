@@ -83,7 +83,9 @@ export interface ExecuteAiResult<T> {
 }
 
 export interface AiRequestManagerConfig {
+  minRequestGapMs?: number;
   minBackgroundGapMs?: number;
+  postStoryBackgroundGraceMs?: number;
   shortRetryCapMs?: number;
   backgroundDeferMs?: number;
 }
@@ -110,7 +112,9 @@ export function resolveNormalizedFreeMode(
 
 export class AiRequestManager {
   private readonly maxConcurrent: number;
+  private readonly minRequestGapMs: number;
   private readonly minBackgroundGapMs: number;
+  private readonly postStoryBackgroundGraceMs: number;
   private readonly shortRetryCapMs: number;
   private readonly defaultBackgroundDeferMs: number;
 
@@ -123,6 +127,8 @@ export class AiRequestManager {
   private cooldownUntil = 0;
   private cooldownReason = '';
   private backgroundDeferredUntil = 0;
+  private lastRequestCompletedAt = 0;
+  private lastStoryCompletedAt = 0;
   private lastBackgroundCompletedAt = 0;
   private circuitState: AiCircuitState = 'closed';
 
@@ -146,33 +152,46 @@ export class AiRequestManager {
   private readonly listeners = new Set<(snap: AiRuntimeSnapshot) => void>();
 
   private tickTimer: ReturnType<typeof setInterval> | null = null;
+  private queueWakeTimer: ReturnType<typeof setTimeout> | null = null;
   private backgroundWakeTimer: ReturnType<typeof setTimeout> | null = null;
   private cooldownExpiredProbe: (() => Promise<unknown>) | null = null;
   private inFlightProbe: Promise<void> | null = null;
   private inFlightRecovery: Promise<void> | null = null;
 
   constructor(
-    maxConcurrent = 2,
+    maxConcurrent = 1,
     cacheTtlMs = 45_000,
     config: AiRequestManagerConfig = {},
   ) {
     this.maxConcurrent = Math.max(1, maxConcurrent);
     this.cache = new TtlResponseCache(48, cacheTtlMs);
     const isBrowser = typeof window !== 'undefined';
+    this.minRequestGapMs =
+      typeof config.minRequestGapMs === 'number'
+        ? Math.max(0, config.minRequestGapMs)
+        : isBrowser
+          ? 2_500
+          : 0;
     this.minBackgroundGapMs =
       typeof config.minBackgroundGapMs === 'number'
         ? Math.max(0, config.minBackgroundGapMs)
         : isBrowser
-          ? 1600
+          ? 4_500
+          : 0;
+    this.postStoryBackgroundGraceMs =
+      typeof config.postStoryBackgroundGraceMs === 'number'
+        ? Math.max(0, config.postStoryBackgroundGraceMs)
+        : isBrowser
+          ? 5_000
           : 0;
     this.shortRetryCapMs =
       typeof config.shortRetryCapMs === 'number'
         ? Math.max(1000, config.shortRetryCapMs)
-        : 16_000;
+        : 30_000;
     this.defaultBackgroundDeferMs =
       typeof config.backgroundDeferMs === 'number'
         ? Math.max(1000, config.backgroundDeferMs)
-        : 35_000;
+        : 45_000;
   }
 
   setCooldownExpiredProbe(probeFn: (() => Promise<unknown>) | null) {
@@ -191,6 +210,10 @@ export class AiRequestManager {
     if (this.tickTimer) {
       clearInterval(this.tickTimer);
       this.tickTimer = null;
+    }
+    if (this.queueWakeTimer) {
+      clearTimeout(this.queueWakeTimer);
+      this.queueWakeTimer = null;
     }
     if (this.backgroundWakeTimer) {
       clearTimeout(this.backgroundWakeTimer);
@@ -279,6 +302,18 @@ export class AiRequestManager {
       });
   }
 
+  private scheduleQueueWake(delayMs: number) {
+    if (this.queueWakeTimer) {
+      clearTimeout(this.queueWakeTimer);
+      this.queueWakeTimer = null;
+    }
+    if (delayMs <= 0) return;
+    this.queueWakeTimer = setTimeout(() => {
+      this.queueWakeTimer = null;
+      this.drainQueue();
+    }, Math.min(delayMs, 60_000));
+  }
+
   private scheduleBackgroundWake(delayMs: number) {
     if (this.backgroundWakeTimer) {
       clearTimeout(this.backgroundWakeTimer);
@@ -289,9 +324,6 @@ export class AiRequestManager {
       this.backgroundWakeTimer = null;
       this.drainQueue();
     }, Math.min(delayMs, 60_000));
-    if (typeof (this.backgroundWakeTimer as { unref?: () => void }).unref === 'function') {
-      (this.backgroundWakeTimer as { unref: () => void }).unref();
-    }
   }
 
   setServerHealth(info: ServerHealthInfo) {
@@ -394,7 +426,9 @@ export class AiRequestManager {
       this.backgroundDeferredUntil,
       now + Math.max(1000, durationMs),
     );
-    this.scheduleBackgroundWake(this.backgroundDeferredUntil - now + 100);
+    if (this.waitQueue.some((w) => w.priority === 'background')) {
+      this.scheduleBackgroundWake(this.backgroundDeferredUntil - now + 100);
+    }
     this.emit();
   }
 
@@ -405,14 +439,20 @@ export class AiRequestManager {
     reason: string;
     errorCode?: string;
   }) {
+    const now = Date.now();
     const safeDelay = Math.max(500, Math.round(state.delayMs));
     this.autoRetrying = true;
-    this.autoRetryUntil = Date.now() + safeDelay;
+    this.autoRetryUntil = now + safeDelay;
     this.autoRetryAttempt = Math.max(1, state.attempt);
     this.autoRetryMaxAttempts = Math.max(1, state.maxAttempts);
     this.autoRetryDelayMs = safeDelay;
     this.autoRetryReason = state.reason;
     this.autoRetryErrorCode = state.errorCode || '';
+    const deferDuration = Math.max(safeDelay + 5_000, this.defaultBackgroundDeferMs);
+    this.backgroundDeferredUntil = Math.max(this.backgroundDeferredUntil, now + deferDuration);
+    if (this.waitQueue.some((w) => w.priority === 'background')) {
+      this.scheduleBackgroundWake(this.backgroundDeferredUntil - now + 100);
+    }
     this.emit();
   }
 
@@ -454,6 +494,8 @@ export class AiRequestManager {
     this.cooldownUntil = 0;
     this.cooldownReason = '';
     this.backgroundDeferredUntil = 0;
+    this.lastRequestCompletedAt = 0;
+    this.lastStoryCompletedAt = 0;
     this.lastFallbackReason = '';
     this.circuitState = 'closed';
     this.autoRetrying = false;
@@ -543,10 +585,21 @@ export class AiRequestManager {
     if (this.hasHigherPriorityWaiting(priority)) {
       return { allowed: false };
     }
+    if (this.minRequestGapMs > 0 && this.lastRequestCompletedAt > 0) {
+      const elapsedSinceLast = now - this.lastRequestCompletedAt;
+      if (elapsedSinceLast < this.minRequestGapMs) {
+        return { allowed: false, retryDelayMs: this.minRequestGapMs - elapsedSinceLast + 25 };
+      }
+    }
     if (priority === 'background') {
-      // Background tasks always yield to story turns, active cooldowns, and background deferrals
+      // Background tasks always yield to story turns, active retries/cooldowns, post-story grace, and background deferrals
       if (this.activeStoryCount > 0 || this.activeBackgroundCount >= 1) {
         return { allowed: false };
+      }
+      if (this.autoRetrying) {
+        const retryWait =
+          this.autoRetryUntil > now ? Math.max(500, this.autoRetryUntil - now + 150) : 2_000;
+        return { allowed: false, retryDelayMs: retryWait };
       }
       if (this.isCooldownActive(now)) {
         return { allowed: false, retryDelayMs: Math.max(500, this.cooldownUntil - now + 150) };
@@ -556,6 +609,15 @@ export class AiRequestManager {
           allowed: false,
           retryDelayMs: Math.max(500, this.backgroundDeferredUntil - now + 150),
         };
+      }
+      if (this.postStoryBackgroundGraceMs > 0 && this.lastStoryCompletedAt > 0) {
+        const elapsedSinceStory = now - this.lastStoryCompletedAt;
+        if (elapsedSinceStory < this.postStoryBackgroundGraceMs) {
+          return {
+            allowed: false,
+            retryDelayMs: this.postStoryBackgroundGraceMs - elapsedSinceStory + 50,
+          };
+        }
       }
       if (this.minBackgroundGapMs > 0 && this.lastBackgroundCompletedAt > 0) {
         const elapsed = now - this.lastBackgroundCompletedAt;
@@ -596,8 +658,12 @@ export class AiRequestManager {
         }
         return;
       }
-      if (waiter.priority === 'background' && check.retryDelayMs) {
-        this.scheduleBackgroundWake(check.retryDelayMs);
+      if (check.retryDelayMs) {
+        if (waiter.priority === 'background') {
+          this.scheduleBackgroundWake(check.retryDelayMs);
+        } else {
+          this.scheduleQueueWake(check.retryDelayMs);
+        }
       }
     }
   }
@@ -619,8 +685,12 @@ export class AiRequestManager {
       return;
     }
 
-    if (priority === 'background' && immediate.retryDelayMs) {
-      this.scheduleBackgroundWake(immediate.retryDelayMs);
+    if (immediate.retryDelayMs) {
+      if (priority === 'background') {
+        this.scheduleBackgroundWake(immediate.retryDelayMs);
+      } else {
+        this.scheduleQueueWake(immediate.retryDelayMs);
+      }
     }
 
     await new Promise<void>((resolve, reject) => {
@@ -650,13 +720,16 @@ export class AiRequestManager {
   }
 
   private releaseSlot(priority: AiRequestPriority) {
+    const now = Date.now();
     this.activeCount = Math.max(0, this.activeCount - 1);
+    this.lastRequestCompletedAt = now;
     if (priority === 'story') {
       this.activeStoryCount = Math.max(0, this.activeStoryCount - 1);
+      this.lastStoryCompletedAt = now;
     }
     if (priority === 'background') {
       this.activeBackgroundCount = Math.max(0, this.activeBackgroundCount - 1);
-      this.lastBackgroundCompletedAt = Date.now();
+      this.lastBackgroundCompletedAt = now;
     }
     this.drainQueue();
     this.emit();
@@ -830,8 +903,9 @@ export class AiRequestManager {
           attempt += 1;
           didRetry = true;
           const jitter = Math.floor(Math.random() * 500);
-          pendingSleepMs = Math.min(this.shortRetryCapMs, Math.max(1500, info.cooldownMs)) + jitter;
+          pendingSleepMs = Math.min(this.shortRetryCapMs, Math.max(2000, info.cooldownMs)) + jitter;
           this.enterCooldown(info.reason, pendingSleepMs);
+          this.deferBackground(Math.max(pendingSleepMs + 5_000, this.defaultBackgroundDeferMs));
           this.autoRetrying = true;
           this.autoRetryUntil = Date.now() + pendingSleepMs;
           this.autoRetryAttempt = attempt;
@@ -846,6 +920,7 @@ export class AiRequestManager {
         } else {
           if (info.shouldCooldown) {
             this.enterCooldown(info.reason, info.cooldownMs);
+            this.deferBackground(Math.max(info.cooldownMs, this.defaultBackgroundDeferMs));
           } else {
             this.lastFallbackReason = info.reason;
             this.emit();
@@ -896,4 +971,4 @@ export class AiRequestManager {
   }
 }
 
-export const aiRequestManager = new AiRequestManager(2, 45_000);
+export const aiRequestManager = new AiRequestManager(1, 45_000);

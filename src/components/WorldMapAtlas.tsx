@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   Anchor,
   Beer,
@@ -128,6 +128,13 @@ export const WorldMapAtlas: React.FC<WorldMapAtlasProps> = ({
   const [selectedNodeId, setSelectedNodeId] = useState<string>(
     currentNode?.id || nodes[0]?.id || '',
   );
+
+  useEffect(() => {
+    if (currentNode?.id) {
+      setSelectedNodeId(currentNode.id);
+    }
+  }, [session.sessionId, session.map?.currentNodeId, currentNode?.id]);
+
   const [selectedRealmId, setSelectedRealmId] = useState<string>('all');
   const [filterType, setFilterType] = useState<'all' | MapNode['type']>('all');
   const [searchQuery, setSearchQuery] = useState('');

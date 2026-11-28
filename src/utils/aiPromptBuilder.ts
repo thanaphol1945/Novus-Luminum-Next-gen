@@ -152,6 +152,7 @@ const SHARED_STATE_JSON_SCHEMA = `{
   "tacticalEnemyHint": null,
   "npcDramaTriggered": null,
   "craftedLoot": [],
+  "worldTimeAdvanceMinutes": null,
   "suggestedActions": [
     { "emoji": "🔥", "emotionTag": "ดุดัน · พร้อมปะทะ", "emotionTone": "action", "text": "*การกระทำ* \\"คำพูด\\"", "linkedStat": "str" },
     { "emoji": "🔍", "emotionTag": "สุขุม · วิเคราะห์", "emotionTone": "mystery", "text": "*การกระทำ* \\"คำพูด\\"", "linkedStat": "int" },
@@ -465,7 +466,24 @@ ${rpgSummary}
 ${castSummary}
 ความจำระยะยาว: EP Archive: ${episodeArchiveSummary} | Anchors: ${anchorSummary}
 ไทม์ไลน์ล่าสุด: ${memories.slice(-12).map((m) => truncateText(m, 90)).join(' / ') || 'เริ่มต้น'}
-Lore: ${loreSummary}
+${
+  Array.isArray(session.characterChatHighlights) && session.characterChatHighlights.length > 0
+    ? `บทสนทนาส่วนตัวล่าสุด (1-on-1 Character Mode):\n${(
+        session.characterChatHighlights as Array<{
+          characterName?: string;
+          recent?: Array<{ sender?: string; text?: string }>;
+        }>
+      )
+        .slice(0, 4)
+        .map(
+          (ch) =>
+            `- ${ch.characterName || 'NPC'}: ${(ch.recent || [])
+              .map((r) => `${r.sender === 'player' ? 'ผู้เล่น' : ch.characterName}: ${truncateText(r.text, 65)}`)
+              .join(' | ')}`,
+        )
+        .join('\n')}\n`
+    : ''
+}Lore: ${loreSummary}
 
 กติกา:
 ${buildDialogueDirectives(settings, matureMode, effectiveAdult)}
@@ -505,7 +523,19 @@ ${dungeonMindEnabled ? '- Dungeon Mind เปิดอยู่: ส่ง dunge
     : '';
 
   const turnNumber = (Number(session.turn) || 1) + 1;
-  const basePrompt = `เหตุการณ์ล่าสุด:\n${recentHistory}\n\nการกระทำของผู้เล่น (${mode.toUpperCase()}):\n${userInput}${rerollInstruction}`;
+  const oocDirectorRules =
+    mode === 'ooc'
+      ? `\nคำสั่งโหมดผู้กำกับ (OOC DIRECTOR MODE — ปฏิบัติตามเคร่งครัด):
+- ข้อความของผู้เล่นด้านล่างคือ "คำสั่งกำกับนอกบทบาท (Meta/Director Directive)" ไม่ใช่คำพูดหรือการกระทำของ ${pro.name} ในฉาก ห้ามให้ ${pro.name} พูดข้อความ OOC นี้ออกมาในเนื้อเรื่อง
+- จงปรับโครงสร้างฉาก จังหวะเวลา จุดหักมุม โฟกัสตัวละคร หรือบรรยากาศตามคำสั่งกำกับอย่างเป็นธรรมชาติ
+- หากมีคำสั่งข้ามเวลา (เช่น เช้าวันถัดไป, ข้าม 1 วัน) ให้ระบุ "worldTimeAdvanceMinutes" เป็นจำนวนนาทีที่เหมาะสม (เช่น 480 สำหรับข้ามคืนถึงเช้า, 1440 สำหรับ 1 วัน)
+- สำหรับการกำกับฉาก OOC ให้คง rpgDelta.xpDelta: 0, statMasteryGains: [], skillMasteryGains: []`
+      : '';
+  const basePrompt = `เหตุการณ์ล่าสุด:\n${recentHistory}\n\n${
+    mode === 'ooc'
+      ? `คำสั่งผู้กำกับนอกบทบาท (OOC DIRECTOR):\n${userInput}`
+      : `การกระทำของผู้เล่น (IC):\n${userInput}`
+  }${oocDirectorRules}${rerollInstruction}`;
 
   return {
     session,

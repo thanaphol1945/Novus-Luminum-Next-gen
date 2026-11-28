@@ -12,6 +12,7 @@ import {
   persistHistorySafely,
   pruneSnapshotsForStorage,
   restoreSessionFromSnapshot,
+  sanitizePortraitMap,
   toFiniteNumber,
 } from './saveCompatibility';
 import { buildPlayHistoryItem } from './simulationEngine';
@@ -269,3 +270,38 @@ test('normalizeSession initializes Sovereign defaults for legacy saves and fixes
   assert.equal(normalized.world.protagonist.gender, 'หญิง');
   assert.equal(getPortraitCatalogGender(normalized.world.protagonist.portraitUrl), 'หญิง');
 });
+
+test('sanitizePortraitMap drops SVG/empty entries and restoreSessionFromSnapshot preserves session portraits', () => {
+  const cleaned = sanitizePortraitMap({
+    protagonist: 'data:image/png;base64,PROTAG',
+    'npc-1': 'https://example.com/npc1.png',
+    broken: 'data:image/svg+xml,<svg></svg>',
+    empty: '   ',
+  });
+
+  assert.deepEqual(cleaned, {
+    protagonist: 'data:image/png;base64,PROTAG',
+    'npc-1': 'https://example.com/npc1.png',
+  });
+
+  const base = createInitialSession(PRESET_WORLDS[0]);
+  const snapTurn1 = createSnapshot(
+    {
+      ...base,
+      turn: 1,
+      portraitImages: { protagonist: 'data:image/png;base64,OLD_PROTAG' },
+    },
+    1,
+  );
+  const laterSession = normalizeSession({
+    ...base,
+    turn: 4,
+    portraitImages: { protagonist: 'data:image/png;base64,NEW_PROTAG' },
+    turnSnapshots: [snapTurn1],
+  });
+
+  assert.equal(laterSession.portraitImages?.protagonist, 'data:image/png;base64,NEW_PROTAG');
+  const restored = restoreSessionFromSnapshot(laterSession, snapTurn1);
+  assert.equal(restored.portraitImages?.protagonist, 'data:image/png;base64,OLD_PROTAG');
+});
+

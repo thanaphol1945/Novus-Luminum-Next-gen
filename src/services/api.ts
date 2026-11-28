@@ -752,6 +752,7 @@ export async function requestAiTurnStream(
           aiRequestManager.clearAutoRetryState();
           if (decision.kind === 'rate_limit' && decision.delayMs > 0) {
             aiRequestManager.enterCooldown('โควตา Free Tier เต็มชั่วคราว', decision.delayMs);
+            aiRequestManager.deferBackground(Math.max(decision.delayMs, 45_000));
           }
         }
         throw err;
@@ -878,6 +879,58 @@ export async function compressImageDataUrl(
   });
 }
 
+export interface AiPortraitResponseMeta {
+  imageUrl: string | null;
+  fallbackRequired: boolean;
+  reasonCode?: string;
+  status?: number;
+  errorDetail?: string;
+}
+
+export async function requestAiPortraitWithMeta(
+  params: {
+    name: string;
+    gender: string;
+    role: string;
+    appearance: string;
+    mood: string;
+    genre: string;
+    voiceTone?: VoiceToneId;
+    matureMode?: boolean;
+  },
+  settings: AppSettings,
+  signal?: AbortSignal,
+): Promise<AiPortraitResponseMeta> {
+  const data = await postJson<{
+    imageUrl?: string | null;
+    fallbackRequired?: boolean;
+    reasonCode?: string;
+    status?: number;
+    errorDetail?: string;
+  }>(
+    '/api/gemini/portrait',
+    {
+      ...params,
+      settings,
+    },
+    { signal, timeoutMs: 50000 },
+  );
+  if (!data?.imageUrl || data.imageUrl.startsWith('data:image/svg+xml')) {
+    return {
+      imageUrl: null,
+      fallbackRequired: true,
+      reasonCode: data?.reasonCode,
+      status: data?.status,
+      errorDetail: data?.errorDetail,
+    };
+  }
+  const compressed = await compressImageDataUrl(data.imageUrl, 512, 512, 0.88);
+  return {
+    imageUrl: compressed,
+    fallbackRequired: false,
+  };
+}
+
 export async function requestAiPortrait(
   params: {
     name: string;
@@ -892,18 +945,8 @@ export async function requestAiPortrait(
   settings: AppSettings,
   signal?: AbortSignal,
 ): Promise<string | null> {
-  const data = await postJson<{ imageUrl?: string | null; fallbackRequired?: boolean }>(
-    '/api/gemini/portrait',
-    {
-      ...params,
-      settings,
-    },
-    { signal, timeoutMs: 50000 },
-  );
-  if (!data?.imageUrl || data.imageUrl.startsWith('data:image/svg+xml')) {
-    return null;
-  }
-  return compressImageDataUrl(data.imageUrl, 512, 512, 0.88);
+  const res = await requestAiPortraitWithMeta(params, settings, signal);
+  return res.imageUrl;
 }
 
 export async function requestAiSceneCg(

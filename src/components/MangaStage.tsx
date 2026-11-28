@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   ChevronLeft,
   ChevronRight,
@@ -58,6 +58,11 @@ export const MangaStage: React.FC<MangaStageProps> = ({
   const [editingPlayerId, setEditingPlayerId] = useState<string | null>(null);
   const [editDraft, setEditDraft] = useState('');
 
+  useEffect(() => {
+    setPageOffset(0);
+    setEditingPlayerId(null);
+  }, [session.sessionId, narratorMessages.length]);
+
   const clampedOffset = Math.min(pageOffset, Math.max(0, narratorMessages.length - 1));
   const activeNarratorIndex = Math.max(0, narratorMessages.length - 1 - clampedOffset);
   const activeMsg = narratorMessages[activeNarratorIndex] || session.messages[0];
@@ -68,9 +73,20 @@ export const MangaStage: React.FC<MangaStageProps> = ({
       ? session.messages[activeMsgGlobalIndex - 1]
       : null;
 
-  const primaryCast = session.cast[0] || null;
+  const primaryCast =
+    session.cast.find((c) => c.id === session.activeSpotlightCastId) ||
+    session.cast.find((c) => c.isPrimary) ||
+    session.cast[0] ||
+    null;
   const speakerName = primaryCast ? primaryCast.name : session.world.protagonist.name;
-  const backdrop = resolveSceneBackdrop(session.sceneKey, session.world, session.location);
+  const activeMapNode =
+    (session.map?.nodes || []).find((n) => n.id === session.map?.currentNodeId) || null;
+  const backdrop = resolveSceneBackdrop(
+    activeMapNode?.sceneKey || session.sceneKey,
+    session.world,
+    session.location,
+  );
+  const effectiveSceneImage = session.sceneCgUrl || activeMapNode?.cgUrl || backdrop.imagePath;
   const persistentEmotion = primaryCast
     ? primaryCast.currentEmotion || activeMsg?.emotion || 'neutral'
     : session.protagonistEmotion || activeMsg?.emotion || 'neutral';
@@ -188,7 +204,7 @@ export const MangaStage: React.FC<MangaStageProps> = ({
             >
               {/* Panel Artwork Layer */}
               <img
-                src={session.sceneCgUrl || backdrop.imagePath}
+                src={effectiveSceneImage}
                 alt={`Manga panel ${panel.panelNumber}`}
                 referrerPolicy="no-referrer"
                 className={`absolute inset-0 w-full h-full object-cover opacity-55 transition-all ${

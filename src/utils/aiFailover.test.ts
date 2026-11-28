@@ -12,14 +12,17 @@ import {
   getConfiguredProviders,
   getGeminiQuotaCooldownInfo,
   getMinimumActiveCooldownInfo,
+  getProviderPacingDelayMs,
   getProviderStatuses,
   isGeminiQuotaCooldownActive,
   isGeminiTemporarilyBlocked,
   isProviderCooldownActive,
+  isProviderWideQuotaError,
   markAdaptiveProviderCooldown,
   markGeminiKeyBlocked,
   markGeminiQuotaCooldown,
   markModelCooldown,
+  markProviderAttempted,
   markProviderCooldown,
   markProviderKeyBlocked,
   resetProviderStrike,
@@ -254,3 +257,44 @@ test('adaptive provider strike schedule escalates short cooldowns cleanly and co
 
   clearAllProviderCooldowns();
 });
+
+test('Gemini RPM 429 isolates per-model cooldown for sibling failover while daily exhaustion triggers provider-wide cooldown', () => {
+  clearAllProviderCooldowns();
+  const geminiOnlyEnv = { GEMINI_API_KEY: 'AIzaTest_1234567890' };
+
+  assert.equal(
+    isProviderWideQuotaError('gemini', '429 RESOURCE_EXHAUSTED: GenerateRequestsPerMinutePerProjectPerModel'),
+    false,
+  );
+  assert.equal(
+    isProviderWideQuotaError('gemini', '429 RESOURCE_EXHAUSTED: GenerateRequestsPerDayPerProject'),
+    true,
+  );
+
+  // Cooling gemini-4-hydrogen leaves gemini-3.1-flash-lite immediately ready in both gemini & auto modes
+  markModelCooldown('gemini-4-hydrogen', 'gemini-4-hydrogen_RATE_LIMITED_429', 30_000, 1_000);
+  const geminiCascade = buildFreeModelAttemptOrder({
+    mode: 'gemini',
+    preferredModel: 'gemini-4-hydrogen',
+    env: geminiOnlyEnv,
+    now: 2_000,
+  });
+  assert.equal(geminiCascade.length, 1);
+  assert.equal(geminiCascade[0]?.model, 'gemini-3.1-flash-lite');
+  assert.equal(getProviderStatuses(geminiOnlyEnv, 2_000).gemini.cooldownActive, false);
+
+  // Once all Gemini models are rate-limited, provider status reflects cooldownActive cleanly
+  markModelCooldown('gemini-3.1-flash-lite', 'gemini-3.1-flash-lite_RATE_LIMITED_429', 15_000, 2_000);
+  const fullCoolStatus = getProviderStatuses(geminiOnlyEnv, 3_000).gemini;
+  assert.equal(fullCoolStatus.cooldownActive, true);
+  assert.equal(fullCoolStatus.reason, 'ALL_MODELS_COOLDOWN');
+  assert.equal(fullCoolStatus.remainingMs, 14_000);
+
+  // Provider pacing helper computes remaining gap cleanly
+  markProviderAttempted('gemini', 10_000);
+  assert.equal(getProviderPacingDelayMs('gemini', 1_200, 10_400), 800);
+  assert.equal(getProviderPacingDelayMs('gemini', 1_200, 11_500), 0);
+
+  clearAllProviderCooldowns();
+});
+

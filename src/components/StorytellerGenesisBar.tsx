@@ -37,7 +37,9 @@ export const StorytellerGenesisBar: React.FC<StorytellerGenesisBarProps> = ({
   onChange,
   onApplyTemplatePrompt,
 }) => {
-  const [expanded, setExpanded] = useState(true);
+  const [expanded, setExpanded] = useState(() =>
+    typeof window !== 'undefined' ? window.innerWidth >= 768 : true,
+  );
   const [openedSections, setOpenedSections] = useState<Record<GenesisSectionKey, boolean>>(() => {
     const active = getStorytellerActiveCategories(value);
     return {

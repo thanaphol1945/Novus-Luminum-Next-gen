@@ -2160,7 +2160,19 @@ export function evaluateDynamicAchievements(
     );
   }
 
-  if (session.rpg.skills.some((s) => s.evolutionStage && s.evolutionStage !== 'Basic')) {
+  if (
+    session.rpg.skills.some(
+      (s) =>
+        s.evolutionStage &&
+        s.evolutionStage !== 'Basic' &&
+        !(
+          s.id === 'skill-cross-seed' &&
+          s.evolutionStage === 'Awakened' &&
+          (s.useCount || 0) === 0 &&
+          (s.masteryLevel || 1) <= 1
+        ),
+    )
+  ) {
     tryPush(
       {
         id: `ach-skill-evo-${session.world.id}`,
@@ -2193,12 +2205,17 @@ export function evaluateDynamicAchievements(
     );
   }
 
-  if ((session.economy?.netWorth || 0) >= 120) {
+  if (
+    (session.economy?.netWorth || 0) >= 450 ||
+    ((session.economy?.netWorth || 0) >= 120 &&
+      ((session.economy?.ledgerLogs?.length || 0) >= 2 ||
+        (session.economy?.investments?.length || 0) >= 1))
+  ) {
     tryPush(
       {
         id: `ach-tycoon-${session.world.id}`,
         title: 'นายทุนผู้กุมตลาดชายแดน',
-        description: 'สั่งสมมูลค่าทรัพย์สินสุทธิเกิน 120 หน่วยจากการค้าและลงทุนในโลก',
+        description: 'สั่งสมมูลค่าทรัพย์สินสุทธิเกินเกณฑ์จากการค้าและลงทุนในโลก',
         category: 'economy',
         rarity: 'Rare',
         triggerContext: `Net Worth ${session.economy?.netWorth}`,

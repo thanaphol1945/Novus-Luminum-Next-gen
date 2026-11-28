@@ -223,3 +223,41 @@ test('sanitizeServerTurnResult coerces object entries like {name, description, r
   assert.deepEqual(chars[0].personalityTraits, ['ช่างสังเกต', 'ใจถึง']);
 });
 
+test('buildTurnPromptContext injects OOC DIRECTOR MODE rules and characterChatHighlights into prompts', () => {
+  const ctx = buildTurnPromptContext({
+    userInput: 'ข้ามเวลาไปเช้าวันถัดไป แล้วโฟกัสท่าทีของไคร่า',
+    mode: 'ooc',
+    settings: { dungeonMindEnabled: true, proseLength: 'balanced' },
+    session: {
+      turn: 3,
+      location: 'ห้องสมุดหอคอย',
+      objective: 'ถอดรหัสอักขระ',
+      tension: 30,
+      characterChatHighlights: [
+        {
+          characterId: 'c1',
+          characterName: 'ไคร่า',
+          recent: [
+            { sender: 'player', text: 'เมื่อคืนขอบใจที่ช่วยนะ' },
+            { sender: 'npc', text: 'ฉันแค่อยากให้แผนสำเร็จ' },
+          ],
+        },
+      ],
+      world: {
+        title: 'Silver Spire',
+        genre: 'Fantasy',
+        worldRules: 'กฎแห่งมานา',
+        protagonist: { name: 'เร็น', gender: 'ชาย', role: 'นักเดินทาง', persona: 'รอบคอบ' },
+      },
+    },
+  });
+
+  assert.match(ctx.jsonPrompt, /OOC DIRECTOR MODE/);
+  assert.match(ctx.streamPrompt, /OOC DIRECTOR MODE/);
+  assert.match(ctx.jsonSystemInstruction, /worldTimeAdvanceMinutes/);
+  assert.match(ctx.jsonSystemInstruction, /บทสนทนาส่วนตัวล่าสุด/);
+  assert.match(ctx.jsonSystemInstruction, /ไคร่า: ฉันแค่อยากให้แผนสำเร็จ/);
+  assert.match(ctx.jsonPrompt, /OOC DIRECTOR/);
+});
+
+

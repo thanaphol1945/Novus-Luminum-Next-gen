@@ -24,12 +24,17 @@ import {
 } from './characterMemory/memoryEngine';
 import {
   applyCharacterModeInteraction,
+  buildCharacterQuickStarters,
+  clearCharacterChatThread,
   generateOfflineCharacterReply,
+  performPrivateChatAction,
+  rewindCharacterChatLastTurn,
 } from './characterModeEngine';
 import { propagatePoliticalIncident } from './consequenceEngine/consequenceEngine';
 import { enrichCastMember, simulateNpcStep } from './npcSimulation/npcEngine';
 import { normalizeSession, normalizeWorldConfig } from './saveCompatibility';
 import {
+  evaluateDynamicAchievements,
   performPoliticalAction,
   tradeCommodity,
 } from './simulationEngine';
@@ -446,3 +451,36 @@ test('AT9: Legacy save migration, sanitized Full Backup export/import, and corru
   assert.equal(rescued.recovered.length, 1);
   assert.equal(rescued.droppedCount, 2);
 });
+
+test('AT10: Character Mode coordinate_favor logs NPC memory, and rewind/clear/starters work cleanly', () => {
+  const session = createInitialSession(PRESET_WORLDS[0]);
+  const npc = session.cast[0];
+  assert.ok(npc);
+
+  const starters = buildCharacterQuickStarters(npc, session);
+  assert.equal(starters.length, 4);
+
+  const favor = performPrivateChatAction(session, npc.id, 'coordinate_favor');
+  assert.equal(favor.ok, true);
+  assert.ok((favor.session.characterChats?.[npc.id] || []).length === 2);
+  const updatedNpc = favor.session.cast.find((c) => c.id === npc.id)!;
+  assert.ok((updatedNpc.characterMemories || []).some((m) => m.summary.includes('ประสานเครือข่าย')));
+  assert.ok(favor.session.memories.some((m) => m.includes(`[Character Mode · ${npc.name}]`)));
+
+  const rewound = rewindCharacterChatLastTurn(favor.session, npc.id);
+  assert.equal(rewound.ok, true);
+  assert.equal((rewound.session.characterChats?.[npc.id] || []).length, 0);
+  assert.ok((rewound.lastPlayerText || '').length > 0);
+
+  const cleared = clearCharacterChatThread(favor.session, npc.id);
+  assert.equal((cleared.characterChats?.[npc.id] || []).length, 0);
+
+  const achCheck = evaluateDynamicAchievements(favor.session, []);
+  assert.equal(
+    achCheck.unlocked.some(
+      (a) => a.id.startsWith('ach-skill-evo-') || a.id.startsWith('ach-tycoon-'),
+    ),
+    false,
+  );
+});
+

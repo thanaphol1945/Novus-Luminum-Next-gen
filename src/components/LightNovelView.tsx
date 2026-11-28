@@ -1,5 +1,5 @@
-import React from 'react';
-import { BookOpen, Dices, RefreshCw, RotateCcw, Volume2, VolumeX, X } from 'lucide-react';
+import React, { useState } from 'react';
+import { BookOpen, Dices, Pencil, RefreshCw, RotateCcw, Volume2, VolumeX, X } from 'lucide-react';
 import { EMOTION_PROFILES } from '../data/presets';
 import { resolveSceneBackdrop } from '../utils/storyEngine';
 import type { SessionState, StoryMessage } from '../types';
@@ -16,6 +16,7 @@ interface LightNovelViewProps {
   onSpeakThai: (msg: StoryMessage) => void;
   onRerollMessage: (msg: StoryMessage) => void;
   onRewindToSnapshot: (snapshotId: string) => void;
+  onEditPlayerTurn?: (playerMsg: StoryMessage, updatedText: string) => void;
   renderFormattedText: (text: string) => React.ReactNode;
 }
 
@@ -31,16 +32,26 @@ export const LightNovelView: React.FC<LightNovelViewProps> = ({
   onSpeakThai,
   onRerollMessage,
   onRewindToSnapshot,
+  onEditPlayerTurn,
   renderFormattedText,
 }) => {
-  const backdrop = resolveSceneBackdrop(session.sceneKey, session.world, session.location);
+  const [editingMsgId, setEditingMsgId] = useState<string | null>(null);
+  const [editDraft, setEditDraft] = useState('');
+  const activeMapNode =
+    (session.map?.nodes || []).find((n) => n.id === session.map?.currentNodeId) || null;
+  const backdrop = resolveSceneBackdrop(
+    activeMapNode?.sceneKey || session.sceneKey,
+    session.world,
+    session.location,
+  );
+  const effectiveSceneImage = session.sceneCgUrl || activeMapNode?.cgUrl || backdrop.imagePath;
 
   return (
     <article className="rounded-2xl bg-[var(--nl-surface)] border border-[var(--nl-border)] overflow-hidden shadow-xl">
       {/* Chapter Illustration Banner */}
       <div className="relative h-44 sm:h-52 overflow-hidden bg-[var(--nl-bg)] border-b border-white/10">
         <img
-          src={session.sceneCgUrl || backdrop.imagePath}
+          src={effectiveSceneImage}
           alt={session.location}
           referrerPolicy="no-referrer"
           className="w-full h-full object-cover opacity-70"
@@ -67,15 +78,67 @@ export const LightNovelView: React.FC<LightNovelViewProps> = ({
         {session.messages.map((msg, idx) => {
           const prevMsg = idx > 0 ? session.messages[idx - 1] : null;
           if (msg.sender === 'player') {
+            const isEditing = editingMsgId === msg.id;
             return (
               <div
                 key={msg.id}
-                className="py-2.5 px-4 rounded-xl bg-[var(--nl-bg)]/80 border border-white/8 text-sm text-violet-200 italic"
+                className="py-2.5 px-4 rounded-xl bg-[var(--nl-bg)]/80 border border-white/8 text-sm text-violet-200 space-y-2"
               >
-                <span className="font-mono not-italic text-[11px] text-slate-500 mr-2">
-                  [{session.world.protagonist.name}]
-                </span>
-                {msg.text}
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-mono not-italic text-[11px] text-slate-500">
+                    [{session.world.protagonist.name} · {msg.mode === 'ooc' ? 'OOC' : 'IC'}]
+                  </span>
+                  {onEditPlayerTurn && msg.snapshotId && !isEditing && (
+                    <button
+                      type="button"
+                      disabled={isBusy}
+                      onClick={() => {
+                        setEditingMsgId(msg.id);
+                        setEditDraft(msg.text);
+                      }}
+                      className="inline-flex items-center gap-1 text-[11px] text-slate-400 hover:text-white disabled:opacity-40"
+                    >
+                      <Pencil className="w-3 h-3" />
+                      <span>แก้ไข</span>
+                    </button>
+                  )}
+                </div>
+                {isEditing && onEditPlayerTurn ? (
+                  <form
+                    onSubmit={(e) => {
+                      e.preventDefault();
+                      if (!editDraft.trim()) return;
+                      onEditPlayerTurn(msg, editDraft.trim());
+                      setEditingMsgId(null);
+                    }}
+                    className="flex flex-col sm:flex-row gap-2"
+                  >
+                    <input
+                      type="text"
+                      value={editDraft}
+                      onChange={(e) => setEditDraft(e.target.value)}
+                      className="flex-1 rounded-lg bg-[var(--nl-surface)] border border-white/15 px-3 py-1.5 text-xs sm:text-sm text-white focus:outline-none focus:border-[var(--nl-secondary)]"
+                    />
+                    <div className="flex items-center gap-1.5 justify-end">
+                      <button
+                        type="button"
+                        onClick={() => setEditingMsgId(null)}
+                        className="px-2.5 py-1.5 rounded-lg bg-white/5 text-xs text-slate-300"
+                      >
+                        ยกเลิก
+                      </button>
+                      <button
+                        type="submit"
+                        disabled={isBusy || !editDraft.trim()}
+                        className="px-3 py-1.5 rounded-lg bg-[var(--nl-accent)] text-xs font-medium text-white disabled:opacity-50"
+                      >
+                        บันทึก & เล่นต่อ
+                      </button>
+                    </div>
+                  </form>
+                ) : (
+                  <div className="italic">{msg.text}</div>
+                )}
               </div>
             );
           }

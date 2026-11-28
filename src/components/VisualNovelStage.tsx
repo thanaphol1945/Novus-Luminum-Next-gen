@@ -107,6 +107,11 @@ export const VisualNovelStage: React.FC<VisualNovelStageProps> = ({
   const [editingPlayerId, setEditingPlayerId] = useState<string | null>(null);
   const [editDraft, setEditDraft] = useState('');
 
+  useEffect(() => {
+    setPageOffset(0);
+    setEditingPlayerId(null);
+  }, [session.sessionId, narratorMessages.length]);
+
   const clampedOffset = Math.min(pageOffset, Math.max(0, narratorMessages.length - 1));
   const activeNarratorIndex = Math.max(0, narratorMessages.length - 1 - clampedOffset);
   const activeMsg = narratorMessages[activeNarratorIndex] || session.messages[0];

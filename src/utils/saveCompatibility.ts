@@ -100,6 +100,23 @@ export function safeWriteLocalStorage(
   }
 }
 
+export function sanitizePortraitMap(raw: unknown): Record<string, string> {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+  const cleaned: Record<string, string> = {};
+  for (const [key, val] of Object.entries(raw as Record<string, unknown>)) {
+    if (
+      typeof key === 'string' &&
+      key.trim() &&
+      typeof val === 'string' &&
+      val.trim() &&
+      !val.startsWith('data:image/svg+xml')
+    ) {
+      cleaned[key] = val;
+    }
+  }
+  return cleaned;
+}
+
 export function pruneSnapshotsForStorage(
   snapshots: TurnSnapshot[] | undefined | null,
   maxSnapshots = MAX_ACTIVE_SNAPSHOTS,
@@ -626,6 +643,7 @@ export function normalizeSession(
     tension,
     sceneKey,
     sceneCgUrl: raw.sceneCgUrl,
+    portraitImages: sanitizePortraitMap(raw.portraitImages),
     protagonistEmotion: raw.protagonistEmotion || 'neutral',
     matureMode: Boolean(raw.matureMode || safeWorld.isMature || raw.adultProfile?.enabled),
     adultProfile: normalizeAdultProfile(
@@ -839,6 +857,9 @@ export function restoreSessionFromSnapshot(
     protagonistEmotion: snap.protagonistEmotion || current.protagonistEmotion || 'neutral',
     sceneKey: snap.sceneKey,
     sceneCgUrl: snap.sceneCgUrl,
+    portraitImages: snap.portraitImages
+      ? sanitizePortraitMap(snap.portraitImages)
+      : sanitizePortraitMap(current.portraitImages),
     matureMode: typeof snap.matureMode === 'boolean' ? snap.matureMode : current.matureMode,
     adultProfile: snap.adultProfile
       ? normalizeAdultProfile(snap.adultProfile, Boolean(snap.matureMode ?? current.matureMode))

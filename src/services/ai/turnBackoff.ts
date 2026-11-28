@@ -3,7 +3,7 @@ import { parseRetryAfterMs } from '../../utils/aiErrorUtils';
 export const TURN_STREAM_MAX_RETRIES = 3;
 export const TURN_STREAM_BASE_DELAY_MS = 2_000;
 export const TURN_STREAM_BACKOFF_MULTIPLIER = 2.2;
-export const TURN_STREAM_MAX_AUTO_WAIT_MS = 16_000;
+export const TURN_STREAM_MAX_AUTO_WAIT_MS = 30_000;
 export const TURN_STREAM_JITTER_MAX_MS = 500;
 
 export type TurnBackoffErrorKind =

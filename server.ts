@@ -42,13 +42,16 @@ import {
   getKeyFingerprint,
   getMinimumActiveCooldownInfo,
   getProviderApiKey,
+  getProviderPacingDelayMs,
   getProviderStatuses,
   isModelCooldownActive,
   isProviderCooldownActive,
   isProviderKeyBlocked,
+  isProviderWideQuotaError,
   markAdaptiveModelCooldown,
   markAdaptiveProviderCooldown,
   markModelCooldown,
+  markProviderAttempted,
   markProviderCooldown,
   markProviderKeyBlocked,
   resetModelStrike,
@@ -103,6 +106,7 @@ const ALLOWED_EMOTION_KEYS = new Set([
 
 const GEMINI_REQUEST_TIMEOUT_MS = 30000;
 const PROVIDER_REQUEST_TIMEOUT_MS = 32000;
+const SERVER_PROVIDER_MIN_GAP_MS = 1200;
 const STREAM_FIRST_CHUNK_MS = 26000;
 const STREAM_IDLE_CHUNK_MS = 22000;
 const STREAM_TOTAL_MS = 60000;
@@ -289,9 +293,12 @@ function getOpenAiHeaders(provider: AiProviderId, apiKey: string): Record<string
   return headers;
 }
 
-function isAccountLevelQuotaError(provider: AiProviderId, errMsg: string): boolean {
-  if (provider === 'gemini') return true;
-  return /insufficient_quota|billing|credits|account|monthly limit|daily limit/i.test(errMsg);
+async function paceProviderAttempt(provider: AiProviderId, signal?: AbortSignal): Promise<void> {
+  const waitMs = getProviderPacingDelayMs(provider, SERVER_PROVIDER_MIN_GAP_MS);
+  if (waitMs > 0) {
+    await sleepWithAbort(waitMs, signal);
+  }
+  markProviderAttempted(provider);
 }
 
 function recordAttemptFailure(attempt: FreeModelAttempt, err: unknown, apiKey: string): number | undefined {
@@ -313,7 +320,7 @@ function recordAttemptFailure(attempt: FreeModelAttempt, err: unknown, apiKey: s
   }
   if (isQuotaExhaustedError(err)) {
     const hintedMs = parseRetryAfterMs(err);
-    if (isAccountLevelQuotaError(attempt.provider, msg)) {
+    if (isProviderWideQuotaError(attempt.provider, msg)) {
       const appliedMs = markAdaptiveProviderCooldown(
         attempt.provider,
         `${attempt.provider.toUpperCase()}_QUOTA_429`,
@@ -330,6 +337,9 @@ function recordAttemptFailure(attempt: FreeModelAttempt, err: unknown, apiKey: s
       attachRetryAfterHint(err, appliedMs);
       return appliedMs;
     }
+  }
+  if (isTimeoutError(err) || isTransientAiError(err)) {
+    markModelCooldown(attempt.model, `${attempt.model}_TRANSIENT_BUSY`, 15_000);
   }
   return undefined;
 }
@@ -542,7 +552,19 @@ async function generateFreeAiText(params: {
     }
     attemptedKeys.add(`${attempt.provider}:${attempt.model}`);
 
+    const hasReadyFallback = attempts.slice(i + 1).some((candidate) => {
+      const cKey = getProviderApiKey(candidate.provider);
+      return (
+        Boolean(cKey) &&
+        !isProviderKeyBlocked(candidate.provider, cKey) &&
+        !isProviderCooldownActive(candidate.provider) &&
+        !isModelCooldownActive(candidate.model)
+      );
+    });
+
     try {
+      await paceProviderAttempt(attempt.provider, params.signal);
+
       if (attempt.provider === 'gemini') {
         const ai = getAiClient();
         const config: Record<string, unknown> = {
@@ -558,7 +580,7 @@ async function generateFreeAiText(params: {
             contents: params.prompt,
             config,
           },
-          { maxRetries: 1, timeoutMs, signal: params.signal },
+          { maxRetries: hasReadyFallback ? 0 : 1, timeoutMs, signal: params.signal },
         );
         const text = response.text || '';
         if (!text.trim()) {
@@ -1531,6 +1553,8 @@ ${buildDialogueDirectives(settings, effectiveAdult.enabled, effectiveAdult)}
           }
         };
 
+        await paceProviderAttempt(attempt.provider, streamAc.signal);
+
         if (attempt.provider === 'gemini') {
           const ai = getAiClient();
           const streamResp = await withTimeoutAndAbort(
@@ -1968,6 +1992,8 @@ ${sourceLines}
           imageUrl: null,
           fallbackRequired: true,
           provider: 'curated-anime',
+          reasonCode: 'MISSING_API_KEY',
+          errorDetail: 'ยังไม่ได้ตั้งค่า GEMINI_API_KEY สำหรับวาดภาพ AI',
         });
       }
 
@@ -2027,13 +2053,37 @@ ${sourceLines}
         imageUrl: null,
         fallbackRequired: true,
         provider: 'curated-anime',
+        reasonCode: 'EMPTY_IMAGE_RESPONSE',
+        errorDetail: 'โมเดลไม่ได้ส่งภาพกลับมา ใช้ภาพอนิเมะจากคลังคัดสรรแทน',
       });
-    } catch {
+    } catch (err) {
       if (ac.signal.aborted) return;
+      const errObj = err as { status?: number; code?: string; message?: string } | undefined;
+      const rawMsg = String(errObj?.message || '');
+      const status = typeof errObj?.status === 'number' ? errObj.status : undefined;
+      const reasonCode =
+        status === 403 || /PERMISSION_DENIED|billing|paid|403/i.test(rawMsg)
+          ? 'PAID_KEY_REQUIRED'
+          : status === 429 || /RESOURCE_EXHAUSTED|429|quota/i.test(rawMsg)
+            ? 'RATE_LIMITED'
+            : /TIMEOUT/i.test(rawMsg)
+              ? 'TIMEOUT'
+              : 'IMAGE_API_ERROR';
+      const errorDetail =
+        reasonCode === 'PAID_KEY_REQUIRED'
+          ? 'โมเดลวาดภาพ Gemini 3.1 Image ต้องใช้ Paid API Key — ใช้ภาพอนิเมะจากคลังคัดสรรแทน'
+          : reasonCode === 'RATE_LIMITED'
+            ? 'โควตาการวาดภาพเต็มชั่วคราว (429) — ใช้ภาพอนิเมะจากคลังคัดสรรแทน'
+            : reasonCode === 'TIMEOUT'
+              ? 'การวาดภาพใช้เวลานานเกินกำหนด — ใช้ภาพอนิเมะจากคลังคัดสรรแทน'
+              : 'ไม่สามารถวาดภาพด้วย AI ได้ในขณะนี้ — ใช้ภาพอนิเมะจากคลังคัดสรรแทน';
       return res.json({
         imageUrl: null,
         fallbackRequired: true,
         provider: 'curated-anime',
+        reasonCode,
+        status,
+        errorDetail,
       });
     }
   });

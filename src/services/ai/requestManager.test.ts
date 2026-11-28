@@ -195,3 +195,69 @@ test('setAutoRetryState exposes attempt/delay/reason and requestSkipAutoRetry re
   assert.equal(afterSkip.autoRetryMaxAttempts, 0);
   manager.dispose();
 });
+
+test('AiRequestManager enforces minRequestGapMs between consecutive requests and postStoryBackgroundGraceMs for background lane', async () => {
+  const manager = new AiRequestManager(1, 10_000, {
+    minRequestGapMs: 60,
+    postStoryBackgroundGraceMs: 120,
+    minBackgroundGapMs: 0,
+  });
+
+  const timestamps: Array<{ label: string; at: number }> = [];
+  await manager.execute({
+    priority: 'story',
+    remoteCall: async () => {
+      timestamps.push({ label: 'story-1', at: Date.now() });
+      return 's1';
+    },
+  });
+
+  const bgPromise = manager.execute({
+    priority: 'background',
+    remoteCall: async () => {
+      timestamps.push({ label: 'bg-1', at: Date.now() });
+      return 'bg1';
+    },
+  });
+
+  const interactivePromise = manager.execute({
+    priority: 'interactive',
+    remoteCall: async () => {
+      timestamps.push({ label: 'interactive-1', at: Date.now() });
+      return 'i1';
+    },
+  });
+
+  await Promise.all([bgPromise, interactivePromise]);
+
+  assert.equal(timestamps[0].label, 'story-1');
+  assert.equal(timestamps[1].label, 'interactive-1');
+  assert.equal(timestamps[2].label, 'bg-1');
+  assert.ok(timestamps[1].at - timestamps[0].at >= 45, 'interactive waited for minRequestGapMs');
+  assert.ok(timestamps[2].at - timestamps[0].at >= 100, 'background waited for postStoryBackgroundGraceMs');
+  manager.dispose();
+});
+
+test('setAutoRetryState automatically defers background tasks while turn backoff is active', () => {
+  const manager = new AiRequestManager(1, 10_000, {
+    minRequestGapMs: 0,
+    minBackgroundGapMs: 0,
+    backgroundDeferMs: 10_000,
+  });
+
+  assert.equal(manager.getSnapshot().backgroundDeferredActive, false);
+  manager.setAutoRetryState({
+    attempt: 1,
+    maxAttempts: 3,
+    delayMs: 4_000,
+    reason: 'โควตา AI หนาแน่นชั่วคราว (429)',
+    errorCode: 'RATE_LIMITED',
+  });
+
+  const snap = manager.getSnapshot();
+  assert.equal(snap.autoRetrying, true);
+  assert.equal(snap.backgroundDeferredActive, true);
+  assert.ok(snap.backgroundDeferredRemainingMs >= 9_000);
+  manager.dispose();
+});
+

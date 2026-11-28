@@ -1366,6 +1366,7 @@ export interface TurnSnapshot {
   tension: number;
   sceneKey: SceneVisualKey;
   sceneCgUrl?: string;
+  portraitImages?: Record<string, string>;
   matureMode?: boolean;
   adultProfile?: AdultContentProfile;
   protagonist?: ProtagonistConfig;
@@ -1442,6 +1443,7 @@ export interface SessionState {
   protagonistEmotion?: EmotionKey;
   sceneKey: SceneVisualKey;
   sceneCgUrl?: string;
+  portraitImages?: Record<string, string>;
   matureMode?: boolean;
   adultProfile?: AdultContentProfile;
   storytellerPendingSetup?: boolean;

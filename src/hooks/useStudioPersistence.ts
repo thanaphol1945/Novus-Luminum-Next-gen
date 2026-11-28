@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type SetStateAction } from 'react';
 import { DEFAULT_SETTINGS, PRESET_WORLDS } from '../data/presets';
 import { idbGetItem, idbSetItem } from '../services/storage/storageManager';
 import type {
@@ -23,6 +23,7 @@ import {
   persistHistorySafely,
   pruneSnapshotsForStorage,
   safeWriteLocalStorage,
+  sanitizePortraitMap,
 } from '../utils/saveCompatibility';
 import { buildPlayHistoryItem, migrateEndingsToAchievements } from '../utils/simulationEngine';
 import { createInitialSession } from '../utils/storyEngine';
@@ -33,6 +34,7 @@ export const STUDIO_STORAGE_KEYS = {
   SAVES: 'nl_studio_saves_v2',
   SETTINGS: 'nl_studio_settings_v2',
   PORTRAITS: 'nl_studio_portraits_v2',
+  PORTRAITS_BY_SESSION: 'nl_studio_portraits_by_session_v3',
   VIEW_MODE: 'nl_studio_play_view_v2',
   FAVORITES: 'nl_studio_favorites_v1',
   PLAY_COUNTS: 'nl_studio_play_counts_v1',
@@ -100,16 +102,109 @@ export function useStudioPersistence({
     normalizeSaveSlots(readStorage<SaveSlot[]>(STUDIO_STORAGE_KEYS.SAVES, [])),
   );
 
-  const [portraitImages, setPortraitImages] = useState<Record<string, string>>(() => {
-    const saved = readStorage<Record<string, string>>(STUDIO_STORAGE_KEYS.PORTRAITS, {});
-    const cleaned: Record<string, string> = {};
-    for (const [key, val] of Object.entries(saved)) {
-      if (typeof val === 'string' && val && !val.startsWith('data:image/svg+xml')) {
-        cleaned[key] = val;
+  const [session, setSession] = useState<SessionState>(() =>
+    normalizeSession(
+      readStorage<SessionState>(STUDIO_STORAGE_KEYS.SESSION, createInitialSession(PRESET_WORLDS[0])),
+    ),
+  );
+
+  const [portraitsBySession, setPortraitsBySession] = useState<Record<string, Record<string, string>>>(() => {
+    const bucket = readStorage<Record<string, Record<string, string>>>(
+      STUDIO_STORAGE_KEYS.PORTRAITS_BY_SESSION,
+      {},
+    );
+    const nextBucket: Record<string, Record<string, string>> = {};
+    if (bucket && typeof bucket === 'object') {
+      for (const [sid, map] of Object.entries(bucket)) {
+        const clean = sanitizePortraitMap(map);
+        if (Object.keys(clean).length > 0) {
+          nextBucket[sid] = clean;
+        }
       }
     }
-    return cleaned;
+    // One-time migration from legacy flat portrait store into the current initial session only
+    if (Object.keys(nextBucket).length === 0) {
+      const legacy = sanitizePortraitMap(
+        readStorage<Record<string, string>>(STUDIO_STORAGE_KEYS.PORTRAITS, {}),
+      );
+      if (Object.keys(legacy).length > 0) {
+        nextBucket[session.sessionId] = legacy;
+      }
+    }
+    const embedded = sanitizePortraitMap(session.portraitImages);
+    if (Object.keys(embedded).length > 0) {
+      nextBucket[session.sessionId] = {
+        ...(nextBucket[session.sessionId] || {}),
+        ...embedded,
+      };
+    }
+    return nextBucket;
   });
+
+  const portraitImages = useMemo<Record<string, string>>(() => {
+    const fromBucket = portraitsBySession[session.sessionId] || {};
+    const fromSession = sanitizePortraitMap(session.portraitImages);
+    return {
+      ...fromBucket,
+      ...fromSession,
+    };
+  }, [portraitsBySession, session.sessionId, session.portraitImages]);
+
+  const setPortraitImages = useCallback(
+    (updater: SetStateAction<Record<string, string>>, targetSessionId?: string) => {
+      const resolvedSessionId = targetSessionId || session.sessionId;
+      setPortraitsBySession((prevBucket) => {
+        const currentForSession =
+          prevBucket[resolvedSessionId] ||
+          (resolvedSessionId === session.sessionId
+            ? sanitizePortraitMap(session.portraitImages)
+            : {});
+        const rawNext =
+          typeof updater === 'function' ? updater(currentForSession) : updater;
+        const cleanedNext = sanitizePortraitMap(rawNext);
+        const updatedBucket: Record<string, Record<string, string>> = {
+          ...prevBucket,
+        };
+        if (Object.keys(cleanedNext).length > 0) {
+          updatedBucket[resolvedSessionId] = cleanedNext;
+        } else {
+          delete updatedBucket[resolvedSessionId];
+        }
+        // Keep up to 24 most recent session portrait buckets to stay storage-safe
+        const keys = Object.keys(updatedBucket);
+        if (keys.length > 24) {
+          for (const oldKey of keys.slice(0, keys.length - 24)) {
+            if (oldKey !== resolvedSessionId) {
+              delete updatedBucket[oldKey];
+            }
+          }
+        }
+        return updatedBucket;
+      });
+
+      setSession((prev) => {
+        if (prev.sessionId !== resolvedSessionId) return prev;
+        const currentForSession = sanitizePortraitMap(
+          prev.portraitImages || portraitsBySession[resolvedSessionId] || {},
+        );
+        const rawNext =
+          typeof updater === 'function' ? updater(currentForSession) : updater;
+        const cleanedNext = sanitizePortraitMap(rawNext);
+        return {
+          ...prev,
+          portraitImages: cleanedNext,
+        };
+      });
+    },
+    [session.sessionId, session.portraitImages, portraitsBySession],
+  );
+
+  const getPortraitsForSessionId = useCallback(
+    (sessionId: string): Record<string, string> => {
+      return sanitizePortraitMap(portraitsBySession[sessionId] || {});
+    },
+    [portraitsBySession],
+  );
 
   const [playViewMode, setPlayViewMode] = useState<PlayViewMode>(() => {
     const saved = readStorage<string>(STUDIO_STORAGE_KEYS.VIEW_MODE, 'stage');
@@ -141,12 +236,6 @@ export function useStudioPersistence({
       arcane: 2,
       totalTurnsPlayed: 0,
     }),
-  );
-
-  const [session, setSession] = useState<SessionState>(() =>
-    normalizeSession(
-      readStorage<SessionState>(STUDIO_STORAGE_KEYS.SESSION, createInitialSession(PRESET_WORLDS[0])),
-    ),
   );
 
   const idbHydratedRef = useRef(false);
@@ -242,8 +331,8 @@ export function useStudioPersistence({
   }, [saves]);
 
   useEffect(() => {
-    safeWriteLocalStorage(STUDIO_STORAGE_KEYS.PORTRAITS, portraitImages);
-  }, [portraitImages]);
+    safeWriteLocalStorage(STUDIO_STORAGE_KEYS.PORTRAITS_BY_SESSION, portraitsBySession);
+  }, [portraitsBySession]);
 
   useEffect(() => {
     const primary = safeWriteLocalStorage(STUDIO_STORAGE_KEYS.SESSION, session);
@@ -300,6 +389,7 @@ export function useStudioPersistence({
     setSaves,
     portraitImages,
     setPortraitImages,
+    getPortraitsForSessionId,
     playViewMode,
     setPlayViewMode,
     favoriteWorldIds,

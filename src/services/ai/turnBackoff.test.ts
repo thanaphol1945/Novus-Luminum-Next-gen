@@ -57,7 +57,13 @@ test('computeTurnBackoffDecision escalates delays exponentially up to 3 retries 
   assert.equal(r2.shouldRetry, true);
   assert.equal(r2.delayMs, 9_680);
 
-  // Long 429 Retry-After (> 16s) fast-fails immediately so action saves to Outbox
+  // Medium 429 Retry-After (25s <= 30s cap) auto-waits cleanly instead of failing early
+  const medium429 = new ApiError('429', 429, 'RATE_LIMITED', undefined, 25_000);
+  const mediumDecision = computeTurnBackoffDecision({ err: medium429, retryIndex: 0, jitterFn: () => 0 });
+  assert.equal(mediumDecision.shouldRetry, true);
+  assert.equal(mediumDecision.delayMs, 25_000);
+
+  // Long 429 Retry-After (> 30s) fast-fails immediately so action saves to Outbox
   const long429 = new ApiError('429', 429, 'RATE_LIMITED', undefined, 45_000);
   const longDecision = computeTurnBackoffDecision({ err: long429, retryIndex: 0, jitterFn: () => 0 });
   assert.equal(longDecision.shouldRetry, false);
@@ -166,7 +172,7 @@ test('requestAiTurnStream routes long 429 directly to failure without sleeping a
   const originalFetch = globalThis.fetch;
   const session = createInitialSession(PRESET_WORLDS[0]);
 
-  // 1) Long 429 (> 16s) should NOT retry or sleep
+  // 1) Long 429 (> 30s) should NOT retry or sleep
   let fetchCalls = 0;
   let sleepCalled = false;
   globalThis.fetch = (async () => {

@@ -217,6 +217,7 @@ export function applyCharacterModeInteraction(
 
   return {
     ...session,
+    lastPlayedAt: timestamp,
     cast: nextCast,
     memories: sharedMemoryLine
       ? Array.from(new Set([...session.memories, sharedMemoryLine]))
@@ -325,6 +326,7 @@ export function performPrivateChatAction(
       message: `มอบ "${chosenItem}" ให้ ${member.name} แล้ว (+${trustGain} Trust · +${romanticGain} Romance)`,
       session: {
         ...session,
+        lastPlayedAt: timestamp,
         items: nextItems,
         cast: nextCast,
         memories: [...session.memories, `มอบ "${chosenItem}" ให้ ${member.name}`],
@@ -428,6 +430,7 @@ export function performPrivateChatAction(
       message: `สืบค้นเบาะแสจาก ${member.name} สำเร็จ! ส่ง "${clueTitle}" เข้าสู่บอร์ดสืบสวนแล้ว`,
       session: {
         ...baseWithChat,
+        lastPlayedAt: timestamp,
         investigationClues: updatedClues,
       },
     };
@@ -474,7 +477,41 @@ export function performPrivateChatAction(
     emotion: 'warm',
     worldTime,
     timestamp,
+    memoryCreated: revealedNodeName
+      ? `ช่วยประสานเครือข่ายและเปิดข่าวลือพื้นที่ "${revealedNodeName}"`
+      : 'ช่วยประสานเครือข่ายหนุนชื่อเสียงผู้เล่น',
   };
+
+  const favorMemorySummary = revealedNodeName
+    ? `ช่วยประสานเครือข่ายและชี้พิกัด "${revealedNodeName}" ให้ ${session.world.protagonist.name}`
+    : `ช่วยประสานเครือข่ายหนุนชื่อเสียงให้ ${session.world.protagonist.name}`;
+
+  const nextCast = session.cast.map((c) => {
+    if (c.id !== characterId) return c;
+    const updated = applyRelationshipDimensionDeltas(c, {
+      trust: 2,
+      respect: 2,
+    });
+    return recordCharacterMemory(
+      {
+        ...updated,
+        currentEmotion: 'warm',
+      },
+      {
+        summary: favorMemorySummary,
+        involvedCharacters: [session.world.protagonist.name, c.name],
+        location: session.location.split('—')[0].trim(),
+        worldTime,
+        turn: session.turn,
+        importance: 6,
+        emotionalImpact: 3,
+        category: 'social',
+        permanent: false,
+        witnessed: true,
+        factStatus: 'established_fact',
+      },
+    );
+  });
 
   return {
     ok: true,
@@ -483,15 +520,96 @@ export function performPrivateChatAction(
     }`,
     session: {
       ...session,
+      lastPlayedAt: timestamp,
+      cast: nextCast,
       politics: nextPolitics,
       map: {
         ...session.map,
         nodes: nextNodes,
       },
+      memories: [...session.memories, `[Character Mode · ${member.name}] ${favorMemorySummary}`],
       characterChats: {
         ...(session.characterChats || {}),
         [characterId]: [...prevThread, playerMsg, npcMsg].slice(-40),
       },
     },
   };
+}
+
+export function rewindCharacterChatLastTurn(
+  session: SessionState,
+  characterId: string,
+): { ok: boolean; lastPlayerText?: string; session: SessionState } {
+  const thread = session.characterChats?.[characterId] || [];
+  if (thread.length === 0) {
+    return { ok: false, session };
+  }
+  let lastPlayerIdx = -1;
+  for (let i = thread.length - 1; i >= 0; i -= 1) {
+    if (thread[i].sender === 'player') {
+      lastPlayerIdx = i;
+      break;
+    }
+  }
+  const cutIndex = lastPlayerIdx >= 0 ? lastPlayerIdx : Math.max(0, thread.length - 1);
+  const lastPlayerText = lastPlayerIdx >= 0 ? thread[lastPlayerIdx].text : undefined;
+  const trimmedThread = thread.slice(0, cutIndex);
+
+  return {
+    ok: true,
+    lastPlayerText,
+    session: {
+      ...session,
+      lastPlayedAt: new Date().toISOString(),
+      characterChats: {
+        ...(session.characterChats || {}),
+        [characterId]: trimmedThread,
+      },
+    },
+  };
+}
+
+export function clearCharacterChatThread(
+  session: SessionState,
+  characterId: string,
+): SessionState {
+  const nextChats = { ...(session.characterChats || {}) };
+  nextChats[characterId] = [];
+  return {
+    ...session,
+    lastPlayedAt: new Date().toISOString(),
+    characterChats: nextChats,
+  };
+}
+
+export function buildCharacterQuickStarters(
+  character: CastMember,
+  session: SessionState,
+): string[] {
+  const locShort = (session.location || 'ที่นี่').split('—')[0].trim();
+  const goal = character.goals?.shortTerm?.trim();
+  const aff = character.affinity ?? 35;
+  const tone = character.voiceTone || 'neutral';
+
+  const starters: string[] = [];
+  const goalSnippet =
+    goal && goal.length > 52 ? `${goal.slice(0, 50).trimEnd()}…` : goal;
+  starters.push(
+    goalSnippet
+      ? `เรื่อง "${goalSnippet}" ตอนนี้คืบหน้าไปถึงไหนแล้ว?`
+      : `ตอนนี้สถานการณ์แถว ${locShort} เป็นยังไงบ้าง?`,
+  );
+  starters.push(
+    tone === 'tsundere'
+      ? 'ไม่ต้องฝืนทำเก่งคนเดียวหรอก ฉันมาอยู่ข้างคุณแล้วนะ'
+      : 'ฉันพร้อมช่วยสนับสนุนแผนของคุณนะ มีอะไรให้ช่วยไหม?',
+  );
+  if (aff >= 60 || (character.haremStatus && character.haremStatus !== 'none')) {
+    starters.push('เวลาอยู่ด้วยกันสองคนแบบนี้... คุณรู้สึกยังไงกับฉันกันแน่?');
+  } else {
+    starters.push('มีข่าวลือหรือเรื่องน่าจับตาในเมืองตอนนี้ไหม?');
+  }
+  starters.push('มีเรื่องส่วนตัวหรือความลับอะไรที่ยังไม่เคยเล่าให้ใครฟังไหม?');
+
+  return starters;
 }

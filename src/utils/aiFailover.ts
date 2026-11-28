@@ -46,6 +46,7 @@ const providerCooldowns = new Map<AiProviderId, CooldownEntry>();
 const modelCooldowns = new Map<string, CooldownEntry>();
 const providerRateLimitStrikes = new Map<AiProviderId, { count: number; lastHitAt: number }>();
 const modelRateLimitStrikes = new Map<string, { count: number; lastHitAt: number }>();
+const providerLastAttemptAt = new Map<AiProviderId, number>();
 
 const STRIKE_DECAY_WINDOW_MS = 3 * 60_000;
 const ADAPTIVE_BURST_SCHEDULE_MS = [12_000, 30_000, 75_000];
@@ -188,6 +189,35 @@ export function clearAllProviderCooldowns() {
   blockedProviderKeyFingerprints.clear();
   providerRateLimitStrikes.clear();
   modelRateLimitStrikes.clear();
+  providerLastAttemptAt.clear();
+}
+
+export function getProviderPacingDelayMs(
+  provider: AiProviderId,
+  minGapMs = 1_200,
+  now = Date.now(),
+): number {
+  if (minGapMs <= 0) return 0;
+  const lastAt = providerLastAttemptAt.get(provider);
+  if (!lastAt || lastAt <= 0) return 0;
+  const elapsed = now - lastAt;
+  if (elapsed >= minGapMs) return 0;
+  return Math.max(0, minGapMs - elapsed);
+}
+
+export function markProviderAttempted(provider: AiProviderId, now = Date.now()) {
+  providerLastAttemptAt.set(provider, now);
+}
+
+export function isProviderWideQuotaError(provider: AiProviderId, errMsg: string): boolean {
+  if (provider === 'gemini') {
+    // Only treat explicit project/daily/billing limits as provider-wide so per-model RPM/TPM 429s
+    // can immediately fail over between Gemini sibling models (e.g. gemini-4-hydrogen -> gemini-3.1-flash-lite).
+    return /daily limit|requests per day|PerDay|\bRPD\b|insufficient_quota|billing|credits|monthly limit/i.test(
+      errMsg,
+    );
+  }
+  return /insufficient_quota|billing|credits|account|monthly limit|daily limit/i.test(errMsg);
 }
 
 export function resetProviderStrike(provider: AiProviderId) {
@@ -376,11 +406,44 @@ export function getProviderStatuses(
       key.length > 0
         ? getProviderKeyBlockInfo(provider, key, now)
         : { blocked: false, remainingMs: 0, reason: '' };
+
+    let cooldownActive = cd.active;
+    let remainingMs = cd.active ? cd.remainingMs : blockInfo.remainingMs;
+    let reason = cd.reason;
+
+    if (!cooldownActive && !blockInfo.blocked && key.length > 0) {
+      const providerModels = FREE_MODEL_CATALOG.filter((m) => m.provider === provider);
+      if (providerModels.length > 0) {
+        const activeInfos = providerModels.map((m) => {
+          const active = isModelCooldownActive(m.id, now);
+          const entry = active ? modelCooldowns.get(m.id) : undefined;
+          return {
+            active,
+            remainingMs: entry ? Math.max(0, entry.until - now) : 0,
+            reason: entry?.reason || '',
+          };
+        });
+        const allCooled = activeInfos.every((info) => info.active);
+        const hasRateOrBusy = activeInfos.some(
+          (info) => info.active && !/_UNAVAILABLE/i.test(info.reason),
+        );
+        if (allCooled && hasRateOrBusy) {
+          const rateWaitCandidates = activeInfos
+            .filter((info) => !/_UNAVAILABLE/i.test(info.reason) && info.remainingMs > 0)
+            .map((info) => info.remainingMs);
+          cooldownActive = true;
+          remainingMs =
+            rateWaitCandidates.length > 0 ? Math.min(...rateWaitCandidates) : remainingMs;
+          reason = 'ALL_MODELS_COOLDOWN';
+        }
+      }
+    }
+
     out[provider] = {
       configured: key.length > 0,
-      cooldownActive: cd.active,
-      remainingMs: cd.active ? cd.remainingMs : blockInfo.remainingMs,
-      reason: cd.reason,
+      cooldownActive,
+      remainingMs,
+      reason,
       keyBlocked: blockInfo.blocked,
       blockedReason: blockInfo.reason,
     };

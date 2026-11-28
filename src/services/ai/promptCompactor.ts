@@ -207,6 +207,22 @@ export function compactSessionWithRelevance(session: SessionState, userInput = '
       mode: m.mode,
       text: m.text,
     })),
+    characterChatHighlights: Object.entries(session.characterChats || {})
+      .filter(([, thread]) => Array.isArray(thread) && thread.length > 0)
+      .slice(0, 6)
+      .map(([charId, thread]) => {
+        const charName =
+          session.cast.find((c) => c.id === charId)?.name || charId;
+        return {
+          characterId: charId,
+          characterName: charName,
+          recent: thread.slice(-4).map((msg) => ({
+            sender: msg.sender,
+            text: String(msg.text || '').replace(/\s+/g, ' ').trim().slice(0, 90),
+            worldTime: msg.worldTime,
+          })),
+        };
+      }),
     currentRealm: currentRealm
       ? {
           id: currentRealm.id,
