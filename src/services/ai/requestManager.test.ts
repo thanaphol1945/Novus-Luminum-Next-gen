@@ -1,148 +1,197 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { AiRequestManager, resolveNormalizedFreeMode } from './requestManager';
+import { AiRequestManager } from './requestManager';
 
-test('AiRequestManager propagates 429 errors without silent offline fallback and records cooldown telemetry', async () => {
-  const mgr = new AiRequestManager(2, 30_000);
-  let remoteCalls = 0;
+test('AiRequestManager preempts lower-priority tasks so story turns overtake background jobs', async () => {
+  const manager = new AiRequestManager(1, 10_000, { minBackgroundGapMs: 0 });
+  const executionOrder: string[] = [];
+
+  let releaseFirst!: () => void;
+  const firstGate = new Promise<void>((resolve) => {
+    releaseFirst = resolve;
+  });
+
+  const first = manager.execute({
+    priority: 'interactive',
+    remoteCall: async () => {
+      executionOrder.push('interactive-1');
+      await firstGate;
+      return 'first';
+    },
+  });
+
+  const bg = manager.execute({
+    priority: 'background',
+    remoteCall: async () => {
+      executionOrder.push('background-portrait');
+      return 'bg';
+    },
+  });
+
+  const story = manager.execute({
+    priority: 'story',
+    remoteCall: async () => {
+      executionOrder.push('story-turn');
+      return 'story';
+    },
+  });
+
+  await new Promise((r) => setTimeout(r, 20));
+  const snapDuringQueue = manager.getSnapshot();
+  assert.equal(snapDuringQueue.storyQueuedCount, 1);
+  assert.equal(snapDuringQueue.backgroundQueuedCount, 1);
+
+  releaseFirst();
+  await Promise.all([first, bg, story]);
+
+  assert.deepEqual(executionOrder, ['interactive-1', 'story-turn', 'background-portrait']);
+  manager.dispose();
+});
+
+test('Background 429 isolates cooldown to background lane without locking story turns', async () => {
+  const manager = new AiRequestManager(2, 10_000, {
+    minBackgroundGapMs: 0,
+    backgroundDeferMs: 5_000,
+  });
 
   await assert.rejects(
-    () =>
-      mgr.execute({
-        mode: 'auto',
-        remoteCall: async () => {
-          remoteCalls += 1;
-          const err = new Error('RESOURCE_EXHAUSTED 429') as Error & { status?: number; code?: string };
-          err.status = 429;
-          err.code = 'RATE_LIMITED';
-          throw err;
-        },
-      }),
-    /RESOURCE_EXHAUSTED 429/,
+    manager.execute({
+      priority: 'background',
+      remoteCall: async () => {
+        const err = new Error('RATE_LIMITED') as Error & { status?: number; code?: string; retryAfterMs?: number };
+        err.status = 429;
+        err.code = 'RATE_LIMITED';
+        err.retryAfterMs = 20_000;
+        throw err;
+      },
+    }),
   );
 
-  assert.equal(remoteCalls, 1);
-  assert.equal(mgr.isCooldownActive(), true);
+  const snap = manager.getSnapshot();
+  assert.equal(snap.cooldownActive, false);
+  assert.equal(snap.backgroundDeferredActive, true);
+  assert.ok(snap.backgroundDeferredRemainingMs > 0);
 
-  // Explicit retry still calls remoteCall so server-side multi-provider failover can run
-  const retryRes = await mgr.execute({
-    mode: 'auto',
-    remoteCall: async () => {
-      remoteCalls += 1;
-      return 'gemini-ok';
-    },
+  const storyResult = await manager.execute({
+    priority: 'story',
+    remoteCall: async () => 'story-ok',
   });
-
-  assert.equal(retryRes.data, 'gemini-ok');
-  assert.equal(retryRes.source, 'gemini');
-  assert.equal(remoteCalls, 2);
-  assert.equal(mgr.isCooldownActive(), false);
+  assert.equal(storyResult.data, 'story-ok');
+  manager.dispose();
 });
 
-test('AiRequestManager caches identical cacheKey results cleanly', async () => {
-  const mgr = new AiRequestManager(2, 30_000);
-  let calls = 0;
+test('In-flight coalescing shares one remote call across duplicate concurrent keys', async () => {
+  const manager = new AiRequestManager(2, 10_000, { minBackgroundGapMs: 0 });
+  let callCount = 0;
 
-  const r1 = await mgr.execute({
-    mode: 'auto',
-    cacheKey: 'suggestions:turn:1',
-    remoteCall: async () => {
-      calls += 1;
-      return ['A', 'B', 'C'];
-    },
-  });
-  const r2 = await mgr.execute({
-    mode: 'auto',
-    cacheKey: 'suggestions:turn:1',
-    remoteCall: async () => {
-      calls += 1;
-      return ['X'];
-    },
-  });
-
-  assert.deepEqual(r1.data, ['A', 'B', 'C']);
-  assert.deepEqual(r2.data, ['A', 'B', 'C']);
-  assert.equal(r2.fromCache, true);
-  assert.equal(calls, 1);
-});
-
-test('AiRequestManager enforces concurrency limit of 2 in-flight remote calls', async () => {
-  const mgr = new AiRequestManager(2, 30_000);
-  let active = 0;
-  let maxObserved = 0;
-
-  const task = (id: number) =>
-    mgr.execute({
-      mode: 'auto',
+  const makeCall = () =>
+    manager.execute({
+      priority: 'background',
+      coalesceKey: 'portrait:hero-1',
       remoteCall: async () => {
-        active += 1;
-        maxObserved = Math.max(maxObserved, active);
+        callCount += 1;
         await new Promise((r) => setTimeout(r, 25));
-        active -= 1;
-        return id;
+        return `img-${callCount}`;
       },
     });
 
-  const results = await Promise.all([task(1), task(2), task(3), task(4)]);
-  assert.equal(maxObserved, 2);
-  assert.deepEqual(
-    results.map((r) => r.data),
-    [1, 2, 3, 4],
-  );
+  const [a, b, c] = await Promise.all([makeCall(), makeCall(), makeCall()]);
+  assert.equal(callCount, 1);
+  assert.equal(a.data, 'img-1');
+  assert.equal(b.data, 'img-1');
+  assert.equal(c.data, 'img-1');
+  manager.dispose();
 });
 
-test('resolveNormalizedFreeMode migrates legacy offline/hybrid/community modes to free AI auto', () => {
-  assert.equal(resolveNormalizedFreeMode({ aiEnabled: false, freeAiMode: 'auto' }), 'auto');
-  assert.equal(resolveNormalizedFreeMode({ aiEnabled: true, freeAiMode: 'hybrid' as never }), 'auto');
-  assert.equal(resolveNormalizedFreeMode({ aiEnabled: true, freeAiMode: 'multi' as never }), 'auto');
-  assert.equal(resolveNormalizedFreeMode({ aiEnabled: true, freeAiMode: 'community' as never }), 'auto');
-  assert.equal(resolveNormalizedFreeMode({ aiEnabled: true, freeAiMode: 'offline' as never }), 'auto');
-  assert.equal(resolveNormalizedFreeMode({ aiEnabled: true, freeAiMode: 'gemini' }), 'gemini');
-});
+test('autoRetryShortCooldown retries once on short burst 429/503 and succeeds', async () => {
+  const manager = new AiRequestManager(2, 10_000, {
+    minBackgroundGapMs: 0,
+    shortRetryCapMs: 5_000,
+  });
+  let attempts = 0;
 
-test('AiRequestManager stays online when Gemini is cooling down if another free provider is ready', () => {
-  const mgr = new AiRequestManager(2, 30_000);
-  mgr.enterCooldown('old cooldown', 60_000);
-  assert.equal(mgr.isCooldownActive(), true);
-
-  mgr.setServerHealth({
-    aiConfigured: true,
-    configuredProviders: ['gemini', 'groq'],
-    providerStatuses: {
-      gemini: { configured: true, cooldownActive: true, remainingMs: 55_000, reason: '429', keyBlocked: false },
-      groq: { configured: true, cooldownActive: false, remainingMs: 0, reason: '', keyBlocked: false },
-      openrouter: { configured: false, cooldownActive: false, remainingMs: 0, reason: '', keyBlocked: false },
-      mistral: { configured: false, cooldownActive: false, remainingMs: 0, reason: '', keyBlocked: false },
-      cerebras: { configured: false, cooldownActive: false, remainingMs: 0, reason: '', keyBlocked: false },
+  const result = await manager.execute({
+    priority: 'story',
+    autoRetryShortCooldown: true,
+    maxAutoRetries: 1,
+    remoteCall: async () => {
+      attempts += 1;
+      if (attempts === 1) {
+        const err = new Error('Short rate limit') as Error & {
+          status?: number;
+          code?: string;
+          retryAfterMs?: number;
+        };
+        err.status = 429;
+        err.code = 'RATE_LIMITED';
+        err.retryAfterMs = 1_500;
+        throw err;
+      }
+      return 'recovered-turn';
     },
   });
 
-  assert.equal(mgr.isCooldownActive(), false);
-  assert.deepEqual(mgr.getSnapshot().configuredProviders, ['gemini', 'groq']);
+  assert.equal(attempts, 2);
+  assert.equal(result.data, 'recovered-turn');
+  assert.equal(result.retried, true);
+  assert.equal(manager.getSnapshot().cooldownActive, false);
+  manager.dispose();
 });
 
-test('AiRequestManager surfaces FREE_TIER_UNAVAILABLE reason when all configured keys are blocked for free tier', () => {
-  const mgr = new AiRequestManager(2, 30_000);
-  mgr.setServerHealth({
-    aiConfigured: true,
-    configuredProviders: ['gemini'],
-    providerStatuses: {
-      gemini: {
-        configured: true,
-        cooldownActive: false,
-        remainingMs: 900_000,
-        reason: '',
-        keyBlocked: true,
-        blockedReason: 'FREE_TIER_UNAVAILABLE',
-      },
-      groq: { configured: false, cooldownActive: false, remainingMs: 0, reason: '', keyBlocked: false },
-      openrouter: { configured: false, cooldownActive: false, remainingMs: 0, reason: '', keyBlocked: false },
-      mistral: { configured: false, cooldownActive: false, remainingMs: 0, reason: '', keyBlocked: false },
-      cerebras: { configured: false, cooldownActive: false, remainingMs: 0, reason: '', keyBlocked: false },
-    },
+test('recoverNow clears cooldown immediately and invokes singleflight health probe', async () => {
+  const manager = new AiRequestManager(2, 10_000, { minBackgroundGapMs: 0 });
+  manager.enterCooldown('Test cooldown', 60_000);
+  manager.deferBackground(30_000);
+  assert.equal(manager.getSnapshot().cooldownActive, true);
+  assert.equal(manager.getSnapshot().backgroundDeferredActive, true);
+
+  let probeCount = 0;
+  const probe = async () => {
+    probeCount += 1;
+    await new Promise((r) => setTimeout(r, 20));
+    return { aiConfigured: true };
+  };
+
+  await Promise.all([manager.recoverNow(probe), manager.recoverNow(probe)]);
+
+  assert.equal(probeCount, 1);
+  const snap = manager.getSnapshot();
+  assert.equal(snap.cooldownActive, false);
+  assert.equal(snap.backgroundDeferredActive, false);
+  assert.equal(snap.circuitState, 'closed');
+  manager.dispose();
+});
+
+test('setAutoRetryState exposes attempt/delay/reason and requestSkipAutoRetry rejects waiter cleanly', async () => {
+  const manager = new AiRequestManager(2, 10_000, { minBackgroundGapMs: 0 });
+  manager.setAutoRetryState({
+    attempt: 2,
+    maxAttempts: 3,
+    delayMs: 4_500,
+    reason: 'โควตา AI หนาแน่นชั่วคราว (429)',
+    errorCode: 'RATE_LIMITED',
   });
 
-  const snap = mgr.getSnapshot();
-  assert.equal(snap.cooldownActive, true);
-  assert.match(snap.cooldownReason, /Free Tier|Billing/);
+  const snap = manager.getSnapshot();
+  assert.equal(snap.autoRetrying, true);
+  assert.equal(snap.autoRetryAttempt, 2);
+  assert.equal(snap.autoRetryMaxAttempts, 3);
+  assert.equal(snap.autoRetryDelayMs, 4_500);
+  assert.equal(snap.autoRetryReason, 'โควตา AI หนาแน่นชั่วคราว (429)');
+  assert.equal(snap.autoRetryErrorCode, 'RATE_LIMITED');
+  assert.ok(snap.autoRetryRemainingMs > 0);
+
+  const waitPromise = manager.waitRetryBackoff(10_000);
+  manager.requestSkipAutoRetry();
+
+  await assert.rejects(waitPromise, (err: unknown) => {
+    const e = err as { code?: string };
+    return e?.code === 'RETRY_WAIT_SKIPPED';
+  });
+
+  const afterSkip = manager.getSnapshot();
+  assert.equal(afterSkip.autoRetrying, false);
+  assert.equal(afterSkip.autoRetryAttempt, 0);
+  assert.equal(afterSkip.autoRetryMaxAttempts, 0);
+  manager.dispose();
 });

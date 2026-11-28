@@ -284,6 +284,21 @@ export function compactSessionWithRelevance(session: SessionState, userInput = '
         }
       : null,
     achievements: (session.achievements || []).slice(0, 6).map((a) => a.title),
+    kingdom: session.kingdom
+      ? {
+          realmName: session.kingdom.realmName,
+          sovereignRank: session.kingdom.sovereignRank,
+          prosperity: session.kingdom.prosperity,
+          military: session.kingdom.military,
+          publicOrder: session.kingdom.publicOrder,
+          royalLegitimacy: session.kingdom.royalLegitimacy,
+          treasury: session.kingdom.treasury,
+          taxRatePercent: session.kingdom.taxRatePercent,
+          activeDecrees: session.kingdom.activeDecrees.slice(0, 5),
+        }
+      : null,
+    ventures: (session.ventures || []).slice(0, 8),
+    marriages: (session.marriages || []).slice(0, 8),
     rpg: session.rpg,
     world: {
       id: session.world.id,
@@ -301,6 +316,10 @@ export function compactSessionWithRelevance(session: SessionState, userInput = '
       outerWorldConcept: session.world.outerWorldConcept,
       universePrompt: session.world.universePrompt,
       powerTags: session.world.powerTags,
+      powerSpecs: session.world.powerSpecs,
+      toneTags: session.world.toneTags,
+      sovereignPreset: session.world.sovereignPreset,
+      genreCohesion: session.world.genreCohesion,
       unboundCreativity: Boolean(session.world.unboundCreativity),
       adultProfile: session.adultProfile || session.world.adultProfile,
       haremConfig: session.world.haremConfig || null,

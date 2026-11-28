@@ -424,23 +424,438 @@ export const ARCHETYPE_ANIME_PORTRAITS = {
   mystic_n: '/src/assets/images/anime_archetype_mystic_n_1795766974340.jpg',
 } as const;
 
-const CHARACTER_PORTRAIT_KEYWORDS: Array<{ pattern: RegExp; url: string }> = [
-  { pattern: /(ไคร่า|kyra)/i, url: PRESET_ANIME_PORTRAITS.kyra },
-  { pattern: /(เซเลน่า|selena)/i, url: PRESET_ANIME_PORTRAITS.selena },
-  { pattern: /(เอลิเซีย|elisia|โรเซนเบิร์ก)/i, url: PRESET_ANIME_PORTRAITS.elisia },
-  { pattern: /(มิกะ|mika|ซิโร่)/i, url: PRESET_ANIME_PORTRAITS.mika },
-  { pattern: /(คาเอเดะ|kaede|มินาโมโตะ)/i, url: PRESET_ANIME_PORTRAITS.kaede },
-  { pattern: /(เซเวอรัส|severus|น็อคซ์)/i, url: PRESET_ANIME_PORTRAITS.severus },
-  { pattern: /(อาเรีย|aria|โรเซนไฮม์)/i, url: PRESET_ANIME_PORTRAITS.aria },
-  { pattern: /(คิริโตะ ฮายาเตะ|ฮายาเตะ|hayate)/i, url: PRESET_ANIME_PORTRAITS.hayate },
-  { pattern: /(ลูคัส|lucas|ฟอน คราวน์)/i, url: PRESET_ANIME_PORTRAITS.lucas },
-  { pattern: /(จิน ซาโต้|jin)/i, url: PRESET_ANIME_PORTRAITS.jin },
-  { pattern: /(คาอิโตะ เซโร่|เซโร่|zero)/i, url: PRESET_ANIME_PORTRAITS.zero },
-  { pattern: /(โซระ|sora)/i, url: PRESET_ANIME_PORTRAITS.sora },
-  { pattern: /(เร็น|ren)/i, url: PRESET_ANIME_PORTRAITS.ren },
+export interface PortraitAssetMeta {
+  id: string;
+  url: string;
+  gender: GenderOption;
+  label: string;
+  eraTags: string[];
+  archetypeTags: string[];
+}
+
+export const PORTRAIT_ASSET_CATALOG: PortraitAssetMeta[] = [
+  // Male (9)
+  {
+    id: 'knight_m',
+    url: ARCHETYPE_ANIME_PORTRAITS.knight_m,
+    gender: 'ชาย',
+    label: 'อัศวิน / จอมดาบชาย',
+    eraTags: ['fantasy', 'medieval', 'isekai', 'action'],
+    archetypeTags: ['knight', 'paladin', 'warrior', 'guardian'],
+  },
+  {
+    id: 'rogue_m',
+    url: ARCHETYPE_ANIME_PORTRAITS.rogue_m,
+    gender: 'ชาย',
+    label: 'นักสืบ / นักฆ่า / โร้กชาย',
+    eraTags: ['cyberpunk', 'noir', 'dark', 'mystery'],
+    archetypeTags: ['rogue', 'detective', 'hacker', 'assassin'],
+  },
+  {
+    id: 'ren',
+    url: PRESET_ANIME_PORTRAITS.ren,
+    gender: 'ชาย',
+    label: 'นักเดินทางต่างโลกชาย (เร็น)',
+    eraTags: ['isekai', 'fantasy', 'adventure'],
+    archetypeTags: ['adventurer', 'hero', 'traveler'],
+  },
+  {
+    id: 'lucas',
+    url: PRESET_ANIME_PORTRAITS.lucas,
+    gender: 'ชาย',
+    label: 'ดยุก / ขุนนางราชสำนักชาย (ลูคัส)',
+    eraTags: ['medieval', 'rofan', 'court', 'politics'],
+    archetypeTags: ['noble', 'duke', 'prince', 'commander'],
+  },
+  {
+    id: 'hayate',
+    url: PRESET_ANIME_PORTRAITS.hayate,
+    gender: 'ชาย',
+    label: 'ฮันเตอร์ / นักรบเงาชาย (ฮายาเตะ)',
+    eraTags: ['action', 'hunter', 'dark'],
+    archetypeTags: ['hunter', 'swordsman', 'shadow'],
+  },
+  {
+    id: 'jin',
+    url: PRESET_ANIME_PORTRAITS.jin,
+    gender: 'ชาย',
+    label: 'สายลับ / มือปราบไซเบอร์ชาย (จิน)',
+    eraTags: ['scifi', 'cyberpunk', 'noir'],
+    archetypeTags: ['agent', 'detective', 'cyber'],
+  },
+  {
+    id: 'severus',
+    url: PRESET_ANIME_PORTRAITS.severus,
+    gender: 'ชาย',
+    label: 'จอมเวท / มาร์ควิสผู้เคร่งขรึม (เซเวอรัส)',
+    eraTags: ['dark', 'medieval', 'fantasy', 'politics'],
+    archetypeTags: ['lord', 'strategist', 'mage'],
+  },
+  {
+    id: 'sora',
+    url: PRESET_ANIME_PORTRAITS.sora,
+    gender: 'ชาย',
+    label: 'หนุ่มลึกลับ / นักสำรวจ (โซระ)',
+    eraTags: ['mystery', 'modern', 'isekai'],
+    archetypeTags: ['scholar', 'traveler', 'mystic'],
+  },
+  {
+    id: 'zero',
+    url: PRESET_ANIME_PORTRAITS.zero,
+    gender: 'ชาย',
+    label: 'ผู้ใช้พลังเงา / เนโครแมนเซอร์ (เซโร่)',
+    eraTags: ['dark', 'occult', 'isekai'],
+    archetypeTags: ['necromancer', 'shadow', 'monarch'],
+  },
+
+  // Female (8)
+  {
+    id: 'noble_f',
+    url: ARCHETYPE_ANIME_PORTRAITS.noble_f,
+    gender: 'หญิง',
+    label: 'ดัชเชส / บุตรีขุนนางหญิง',
+    eraTags: ['medieval', 'rofan', 'court', 'politics'],
+    archetypeTags: ['noble', 'duchess', 'princess', 'villainess'],
+  },
+  {
+    id: 'mage_f',
+    url: ARCHETYPE_ANIME_PORTRAITS.mage_f,
+    gender: 'หญิง',
+    label: 'จอมเวท / ผู้พเนจรหญิง',
+    eraTags: ['fantasy', 'isekai', 'medieval'],
+    archetypeTags: ['mage', 'caster', 'adventurer'],
+  },
+  {
+    id: 'kyra',
+    url: PRESET_ANIME_PORTRAITS.kyra,
+    gender: 'หญิง',
+    label: 'อัศวิน / ทหารรับจ้างหญิง (ไคร่า)',
+    eraTags: ['isekai', 'action', 'dark', 'medieval'],
+    archetypeTags: ['knight', 'mercenary', 'warrior'],
+  },
+  {
+    id: 'selena',
+    url: PRESET_ANIME_PORTRAITS.selena,
+    gender: 'หญิง',
+    label: 'ฮันเตอร์ / นักรบหญิงผู้เยือกเย็น (เซเลน่า)',
+    eraTags: ['action', 'dark', 'fantasy'],
+    archetypeTags: ['hunter', 'commander', 'duelist'],
+  },
+  {
+    id: 'elisia',
+    url: PRESET_ANIME_PORTRAITS.elisia,
+    gender: 'หญิง',
+    label: 'เลดี้ราชสำนัก / นักการทูตหญิง (เอลิเซีย)',
+    eraTags: ['medieval', 'rofan', 'court', 'marriage'],
+    archetypeTags: ['noble', 'queen', 'diplomat'],
+  },
+  {
+    id: 'mika',
+    url: PRESET_ANIME_PORTRAITS.mika,
+    gender: 'หญิง',
+    label: 'แฮกเกอร์ / นักปราชญ์สาว (มิกะ)',
+    eraTags: ['cyberpunk', 'scifi', 'modern'],
+    archetypeTags: ['hacker', 'scholar', 'operator'],
+  },
+  {
+    id: 'kaede',
+    url: PRESET_ANIME_PORTRAITS.kaede,
+    gender: 'หญิง',
+    label: 'มิโกะ / ผู้รักษาวงเวทหญิง (คาเอเดะ)',
+    eraTags: ['fantasy', 'mystery', 'shrine', 'isekai'],
+    archetypeTags: ['shrine', 'healer', 'priestess'],
+  },
+  {
+    id: 'aria',
+    url: PRESET_ANIME_PORTRAITS.aria,
+    gender: 'หญิง',
+    label: 'มหาจอมเวท / เลดี้ผมเงิน (อาเรีย)',
+    eraTags: ['fantasy', 'isekai', 'medieval', 'harem'],
+    archetypeTags: ['archmage', 'noble', 'heroine'],
+  },
+
+  // Neutral (1)
+  {
+    id: 'mystic_n',
+    url: ARCHETYPE_ANIME_PORTRAITS.mystic_n,
+    gender: 'ไม่ระบุ',
+    label: 'ผู้สวมผ้าคลุมลึกลับ (ไม่ระบุเพศ)',
+    eraTags: ['isekai', 'dark', 'fantasy', 'mystery'],
+    archetypeTags: ['mystic', 'wanderer', 'traveler'],
+  },
 ];
 
-export function resolveCharacterAnimePortrait({
+const PORTRAIT_URL_GENDER_MAP: Record<string, GenderOption> = Object.fromEntries(
+  PORTRAIT_ASSET_CATALOG.map((item) => [item.url, item.gender]),
+);
+
+const CHARACTER_PORTRAIT_KEYWORDS: Array<{
+  pattern: RegExp;
+  url: string;
+  gender: GenderOption;
+}> = [
+  { pattern: /(ไคร่า|kyra)/i, url: PRESET_ANIME_PORTRAITS.kyra, gender: 'หญิง' },
+  { pattern: /(เซเลน่า|selena)/i, url: PRESET_ANIME_PORTRAITS.selena, gender: 'หญิง' },
+  { pattern: /(เอลิเซีย|elisia|โรเซนเบิร์ก)/i, url: PRESET_ANIME_PORTRAITS.elisia, gender: 'หญิง' },
+  { pattern: /(มิกะ|mika|ซิโร่)/i, url: PRESET_ANIME_PORTRAITS.mika, gender: 'หญิง' },
+  { pattern: /(คาเอเดะ|kaede|มินาโมโตะ)/i, url: PRESET_ANIME_PORTRAITS.kaede, gender: 'หญิง' },
+  { pattern: /(อาเรีย|aria|โรเซนไฮม์)/i, url: PRESET_ANIME_PORTRAITS.aria, gender: 'หญิง' },
+  { pattern: /(เซเวอรัส|severus|น็อคซ์)/i, url: PRESET_ANIME_PORTRAITS.severus, gender: 'ชาย' },
+  { pattern: /(คิริโตะ ฮายาเตะ|ฮายาเตะ|hayate)/i, url: PRESET_ANIME_PORTRAITS.hayate, gender: 'ชาย' },
+  { pattern: /(ลูคัส|lucas|ฟอน คราวน์)/i, url: PRESET_ANIME_PORTRAITS.lucas, gender: 'ชาย' },
+  { pattern: /(จิน ซาโต้|jin)/i, url: PRESET_ANIME_PORTRAITS.jin, gender: 'ชาย' },
+  { pattern: /(คาอิโตะ เซโร่|เซโร่|zero)/i, url: PRESET_ANIME_PORTRAITS.zero, gender: 'ชาย' },
+  { pattern: /(โซระ|sora)/i, url: PRESET_ANIME_PORTRAITS.sora, gender: 'ชาย' },
+  { pattern: /(เร็น|ren)/i, url: PRESET_ANIME_PORTRAITS.ren, gender: 'ชาย' },
+];
+
+export function normalizeGenderOption(raw?: string | null): GenderOption {
+  const cleaned = (raw || '').trim().toLowerCase();
+  if (!cleaned) return 'ไม่ระบุ';
+  if (
+    cleaned === 'หญิง' ||
+    cleaned === 'female' ||
+    cleaned === 'f' ||
+    cleaned === 'woman' ||
+    cleaned === 'girl' ||
+    cleaned.includes('หญิง') ||
+    cleaned.includes('สาว')
+  ) {
+    return 'หญิง';
+  }
+  if (
+    cleaned === 'ชาย' ||
+    cleaned === 'male' ||
+    cleaned === 'm' ||
+    cleaned === 'man' ||
+    cleaned === 'boy' ||
+    cleaned.includes('ชาย') ||
+    cleaned.includes('หนุ่ม')
+  ) {
+    return 'ชาย';
+  }
+  return 'ไม่ระบุ';
+}
+
+export function getPortraitCatalogGender(url?: string): GenderOption | null {
+  if (!url) return null;
+  return PORTRAIT_URL_GENDER_MAP[url] ?? null;
+}
+
+function encodeGenderTag(gender: GenderOption): 'male' | 'female' | 'neutral' {
+  if (gender === 'ชาย') return 'male';
+  if (gender === 'หญิง') return 'female';
+  return 'neutral';
+}
+
+function hashSeedString(input: string): number {
+  let h = 2166136261;
+  for (let i = 0; i < input.length; i += 1) {
+    h ^= input.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return h >>> 0;
+}
+
+export function isProceduralAnimePortrait(url?: string): boolean {
+  if (!url || !url.startsWith('data:image/svg+xml')) return false;
+  return (
+    url.includes('data-nl-procedural%3D%221%22') ||
+    url.includes('data-nl-procedural="1"')
+  );
+}
+
+export function generateUniqueProceduralAnimePortrait({
+  name = '',
+  gender = 'ไม่ระบุ',
+  role = '',
+  seed = '',
+  variantIndex = 0,
+}: {
+  name?: string;
+  gender?: string;
+  role?: string;
+  seed?: string;
+  variantIndex?: number;
+}): string {
+  const lockedGender = normalizeGenderOption(gender);
+  const genderTag = encodeGenderTag(lockedGender);
+  const hash = hashSeedString(`${name}|${lockedGender}|${role}|${seed}|${variantIndex}`);
+
+  const bgPalettes = [
+    ['#10182f', '#312e81', '#6366f1'],
+    ['#18122b', '#4c1d95', '#a855f7'],
+    ['#0f1c24', '#134e4a', '#2dd4bf'],
+    ['#22101a', '#881337', '#f43f5e'],
+    ['#111827', '#1e3a8a', '#38bdf8'],
+    ['#1c1917', '#78350f', '#f59e0b'],
+  ];
+  const hairPalettes = [
+    ['#1e293b', '#0f172a'],
+    ['#e2e8f0', '#94a3b8'],
+    ['#7f1d1d', '#dc2626'],
+    ['#312e81', '#6366f1'],
+    ['#92400e', '#d97706'],
+    ['#064e3b', '#10b981'],
+    ['#581c87', '#c084fc'],
+    ['#f3e8ff', '#a855f7'],
+  ];
+  const eyePalettes = ['#38bdf8', '#f43f5e', '#fbbf24', '#34d399', '#a78bfa', '#fb7185'];
+  const skinTones = ['#fde6d8', '#f9d5c0', '#f3c6ae', '#ffe4d6'];
+
+  const [bgA, bgB, accent] = bgPalettes[hash % bgPalettes.length];
+  const [hairMain, hairShadow] = hairPalettes[(hash >>> 3) % hairPalettes.length];
+  const eyeColor = eyePalettes[(hash >>> 6) % eyePalettes.length];
+  const skin = skinTones[(hash >>> 9) % skinTones.length];
+  const hairStyle = (hash >>> 11) % 3;
+  const accessoryStyle = (hash >>> 13) % 3;
+
+  const backHair =
+    lockedGender === 'หญิง'
+      ? hairStyle === 0
+        ? `<path d="M58 95 Q50 185 68 258 L172 258 Q190 185 182 95 Q172 48 120 46 Q68 48 58 95 Z" fill="${hairShadow}"/>`
+        : hairStyle === 1
+          ? `<path d="M62 92 Q42 155 56 228 L184 228 Q198 155 178 92 Q165 45 120 45 Q75 45 62 92 Z" fill="${hairShadow}"/>`
+          : `<path d="M60 95 Q48 190 74 265 L166 265 Q192 190 180 95 Q164 46 120 46 Q76 46 60 95 Z" fill="${hairShadow}"/>`
+      : lockedGender === 'ชาย'
+        ? `<path d="M74 96 Q70 60 120 56 Q170 60 166 96 L158 140 L82 140 Z" fill="${hairShadow}"/>`
+        : `<path d="M64 96 Q54 175 76 235 L164 235 Q186 175 176 96 Q162 48 120 48 Q78 48 64 96 Z" fill="${hairShadow}"/>`;
+
+  const jawPath =
+    lockedGender === 'ชาย'
+      ? 'M86 105 Q84 152 103 176 Q120 188 137 176 Q156 152 154 105 Q150 74 120 74 Q90 74 86 105 Z'
+      : 'M88 106 Q86 148 105 172 Q120 183 135 172 Q154 148 152 106 Q148 74 120 74 Q92 74 88 106 Z';
+
+  const bangsPath =
+    hairStyle === 0
+      ? `M78 108 Q84 62 120 58 Q156 62 162 108 Q144 84 130 108 Q120 82 108 110 Q94 86 78 108 Z`
+      : hairStyle === 1
+        ? `M76 112 Q84 58 120 56 Q158 60 164 110 Q146 92 124 104 Q102 88 76 112 Z`
+        : `M76 106 Q92 56 122 56 Q154 58 164 106 Q138 78 120 100 Q100 78 76 106 Z`;
+
+  const accessorySvg =
+    accessoryStyle === 0
+      ? `<circle cx="120" cy="222" r="7" fill="${accent}" opacity="0.9"/><circle cx="120" cy="222" r="3" fill="#ffffff"/>`
+      : accessoryStyle === 1
+        ? `<path d="M98 205 L120 226 L142 205" stroke="${accent}" stroke-width="3" fill="none"/>`
+        : `<polygon points="120,210 128,222 120,234 112,222" fill="${accent}" opacity="0.88"/>`;
+
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 240 320" width="240" height="320" data-nl-procedural="1" data-nl-gender="${genderTag}" data-nl-variant="${variantIndex}">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="${bgA}"/>
+      <stop offset="60%" stop-color="${bgB}"/>
+      <stop offset="100%" stop-color="#090b10"/>
+    </linearGradient>
+    <radialGradient id="aura" cx="50%" cy="38%" r="55%">
+      <stop offset="0%" stop-color="${accent}" stop-opacity="0.42"/>
+      <stop offset="100%" stop-color="${accent}" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+  <rect width="240" height="320" fill="url(#bg)"/>
+  <circle cx="120" cy="128" r="105" fill="url(#aura)"/>
+  <circle cx="120" cy="120" r="88" fill="none" stroke="${accent}" stroke-opacity="0.22" stroke-width="1.5" stroke-dasharray="6 5"/>
+  ${backHair}
+  <path d="M44 320 Q52 214 96 196 L144 196 Q188 214 196 320 Z" fill="#111827" stroke="${accent}" stroke-opacity="0.45" stroke-width="1.5"/>
+  <path d="M88 198 L120 248 L152 198 L142 320 L98 320 Z" fill="#1f2937"/>
+  ${accessorySvg}
+  <rect x="108" y="168" width="24" height="34" rx="10" fill="${skin}"/>
+  <path d="${jawPath}" fill="${skin}"/>
+  <ellipse cx="103" cy="128" rx="8.5" ry="7" fill="#ffffff"/>
+  <ellipse cx="137" cy="128" rx="8.5" ry="7" fill="#ffffff"/>
+  <circle cx="103" cy="128" r="5.2" fill="${eyeColor}"/>
+  <circle cx="137" cy="128" r="5.2" fill="${eyeColor}"/>
+  <circle cx="101.5" cy="126.2" r="2" fill="#ffffff"/>
+  <circle cx="135.5" cy="126.2" r="2" fill="#ffffff"/>
+  <path d="M92 117 Q103 113 112 118" stroke="${hairShadow}" stroke-width="2.2" fill="none" stroke-linecap="round"/>
+  <path d="M128 118 Q137 113 148 117" stroke="${hairShadow}" stroke-width="2.2" fill="none" stroke-linecap="round"/>
+  <path d="M119 138 L121 144" stroke="#d4957e" stroke-width="1.5" stroke-linecap="round"/>
+  <path d="M112 155 Q120 160 128 155" stroke="#c97a7e" stroke-width="2" fill="none" stroke-linecap="round"/>
+  <path d="${bangsPath}" fill="${hairMain}"/>
+</svg>`;
+
+  return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
+}
+
+export function isPortraitCompatibleWithGender(url: string | undefined, gender?: string): boolean {
+  if (!url) return false;
+  const normalizedGender = normalizeGenderOption(gender);
+  if (url.startsWith('data:image/svg+xml')) {
+    if (!isProceduralAnimePortrait(url)) return false;
+    const expectedTag = encodeGenderTag(normalizedGender);
+    return (
+      url.includes(`data-nl-gender%3D%22${expectedTag}%22`) ||
+      url.includes(`data-nl-gender="${expectedTag}"`)
+    );
+  }
+  const catalogGender = getPortraitCatalogGender(url);
+  if (!catalogGender) {
+    // Custom uploaded non-SVG portrait (e.g. user file or HTTPS/AI data:image/png art) stays valid
+    return true;
+  }
+  if (normalizedGender === 'ไม่ระบุ') {
+    return catalogGender === 'ไม่ระบุ';
+  }
+  return catalogGender === normalizedGender;
+}
+
+export function getPortraitsForGender(gender?: string): PortraitAssetMeta[] {
+  const normalizedGender = normalizeGenderOption(gender);
+  if (normalizedGender === 'ชาย') {
+    return PORTRAIT_ASSET_CATALOG.filter((item) => item.gender === 'ชาย');
+  }
+  if (normalizedGender === 'หญิง') {
+    return PORTRAIT_ASSET_CATALOG.filter((item) => item.gender === 'หญิง');
+  }
+  // When neutral / unspecified, keep neutral catalog option strict to avoid leaking binary-gender portraits
+  return PORTRAIT_ASSET_CATALOG.filter((item) => item.gender === 'ไม่ระบุ');
+}
+
+export function collectUsedPortraitUrls(
+  sessionLike: {
+    world?: {
+      protagonist?: { portraitUrl?: string };
+      companion?: { portraitUrl?: string } | null;
+    };
+    cast?: Array<{ id?: string; portraitUrl?: string }>;
+    familyTree?: { nodes?: Array<{ id?: string; linkedCastId?: string; isProtagonist?: boolean; portraitUrl?: string }> };
+  },
+  options?: {
+    ignoreProtagonist?: boolean;
+    ignoreCastId?: string;
+    extraExcluded?: Iterable<string>;
+  },
+): Set<string> {
+  const used = new Set<string>();
+  if (!options?.ignoreProtagonist && sessionLike.world?.protagonist?.portraitUrl) {
+    used.add(sessionLike.world.protagonist.portraitUrl);
+  }
+  if (sessionLike.world?.companion?.portraitUrl) {
+    // If ignoring a primary cast id, only add companion portrait if it belongs to another entity
+    used.add(sessionLike.world.companion.portraitUrl);
+  }
+  if (Array.isArray(sessionLike.cast)) {
+    for (const c of sessionLike.cast) {
+      if (options?.ignoreCastId && c.id === options.ignoreCastId) continue;
+      if (c.portraitUrl) used.add(c.portraitUrl);
+    }
+  }
+  if (Array.isArray(sessionLike.familyTree?.nodes)) {
+    for (const node of sessionLike.familyTree.nodes) {
+      if (options?.ignoreProtagonist && node.isProtagonist) continue;
+      if (options?.ignoreCastId && node.linkedCastId === options.ignoreCastId) continue;
+      if (node.portraitUrl) used.add(node.portraitUrl);
+    }
+  }
+  if (options?.extraExcluded) {
+    for (const url of options.extraExcluded) {
+      if (url) used.add(url);
+    }
+  }
+  return used;
+}
+
+function pickBasePortraitWithoutExclusions({
   name = '',
   gender = '',
   role = '',
@@ -459,23 +874,41 @@ export function resolveCharacterAnimePortrait({
   explicitUrl?: string;
   variantOffset?: number;
 }): string {
-  if (explicitUrl && !explicitUrl.startsWith('data:image/svg+xml')) {
+  const explicitNorm = gender ? normalizeGenderOption(gender) : null;
+  const hasStrictGender = explicitNorm === 'ชาย' || explicitNorm === 'หญิง';
+
+  if (
+    explicitUrl &&
+    (!explicitUrl.startsWith('data:image/svg+xml') || isProceduralAnimePortrait(explicitUrl)) &&
+    (!explicitNorm || isPortraitCompatibleWithGender(explicitUrl, explicitNorm))
+  ) {
     return explicitUrl;
   }
 
   for (const entry of CHARACTER_PORTRAIT_KEYWORDS) {
     if (entry.pattern.test(name)) {
-      return entry.url;
+      if (!hasStrictGender || entry.gender === explicitNorm) {
+        return entry.url;
+      }
     }
   }
 
   const combined = `${name} ${role} ${appearance} ${mood} ${genre}`.toLowerCase();
-  const isFemale =
-    gender === 'หญิง' ||
-    /(หญิง|สาว|female|บุตรี|ดัชเชส|มิโกะ|ราชินี|เจ้าหญิง)/.test(combined);
-  const isMale =
-    gender === 'ชาย' ||
-    /(ชาย|หนุ่ม|male|ลอร์ด|ดยุก|อัศวิน|นักสืบ)/.test(combined);
+
+  let isFemale = false;
+  let isMale = false;
+  if (explicitNorm === 'หญิง') {
+    isFemale = true;
+  } else if (explicitNorm === 'ชาย') {
+    isMale = true;
+  } else if (!explicitNorm) {
+    isFemale = /(หญิง|สาว|female|บุตรี|ดัชเชส|มิโกะ|ราชินี|เจ้าหญิง|นางเอก)/.test(combined);
+    isMale = /(ชาย|หนุ่ม|male|ลอร์ด|ดยุก|อัศวิน|นักสืบ)/.test(combined);
+    if (isFemale && isMale) {
+      isFemale = false;
+      isMale = false;
+    }
+  }
 
   const femalePool = [
     ARCHETYPE_ANIME_PORTRAITS.mage_f,
@@ -497,14 +930,10 @@ export function resolveCharacterAnimePortrait({
     PRESET_ANIME_PORTRAITS.hayate,
     PRESET_ANIME_PORTRAITS.severus,
     PRESET_ANIME_PORTRAITS.sora,
+    PRESET_ANIME_PORTRAITS.zero,
   ];
 
-  const neutralPool = [
-    ARCHETYPE_ANIME_PORTRAITS.mystic_n,
-    ARCHETYPE_ANIME_PORTRAITS.rogue_m,
-    ARCHETYPE_ANIME_PORTRAITS.mage_f,
-    ARCHETYPE_ANIME_PORTRAITS.knight_m,
-  ];
+  const neutralPool = [ARCHETYPE_ANIME_PORTRAITS.mystic_n];
 
   if (variantOffset > 0) {
     const pool = isFemale ? femalePool : isMale ? malePool : neutralPool;
@@ -512,17 +941,20 @@ export function resolveCharacterAnimePortrait({
   }
 
   if (isFemale) {
-    if (/(ขุนนาง|ราชสำนัก|ดัชเชส|บุตรี|ราตรี|วัง|กุหลาบ|ทอง|บลอนด์|rofan)/.test(combined)) {
+    if (/(ขุนนาง|ราชสำนัก|ดัชเชส|บุตรี|ราตรี|วัง|กุหลาบ|ทอง|บลอนด์|rofan|แต่งงาน)/.test(combined)) {
       return ARCHETYPE_ANIME_PORTRAITS.noble_f;
     }
     if (/(ไซเบอร์|แฮก|นีออน|2099|หูฟัง|ฟ้า)/.test(combined)) {
       return PRESET_ANIME_PORTRAITS.mika;
     }
-    if (/(ศาลเจ้า|มิโกะ|วิญญาณ|โบราณ)/.test(combined)) {
+    if (/(ศาลเจ้า|มิโกะ|วิญญาณ|โบราณ|นักบวช|รักษา)/.test(combined)) {
       return PRESET_ANIME_PORTRAITS.kaede;
     }
-    if (/(ทหาร|เกราะ|ดาบ|ฮันเตอร์|แผลเป็น)/.test(combined)) {
+    if (/(ทหาร|เกราะ|ดาบ|ฮันเตอร์|แผลเป็น|องครักษ์)/.test(combined)) {
       return PRESET_ANIME_PORTRAITS.kyra;
+    }
+    if (/(ราชินี|เจ้าหญิง|เลดี้|ทูต)/.test(combined)) {
+      return PRESET_ANIME_PORTRAITS.elisia;
     }
     return ARCHETYPE_ANIME_PORTRAITS.mage_f;
   }
@@ -531,17 +963,181 @@ export function resolveCharacterAnimePortrait({
     if (/(ไซเบอร์|นักสืบ|นีออน|ปืน|แฮก|โค้ต|2099|noir|sci-fi)/.test(combined)) {
       return ARCHETYPE_ANIME_PORTRAITS.rogue_m;
     }
-    if (/(ขุนนาง|ดยุก|มาร์ควิส|ราชสำนัก|นายพล|วัง)/.test(combined)) {
+    if (/(ขุนนาง|ดยุก|มาร์ควิส|ราชสำนัก|นายพล|วัง|ราชา|เจ้าชาย|จักรพรรดิ|บัลลังก์)/.test(combined)) {
       return PRESET_ANIME_PORTRAITS.lucas;
     }
-    if (/(เงา|เนโคร|ฮู้ด|ต้องห้าม)/.test(combined)) {
+    if (/(เงา|เนโคร|ฮู้ด|ต้องห้าม|ดาร์ก|จอมมาร)/.test(combined)) {
       return PRESET_ANIME_PORTRAITS.zero;
     }
-    if (/(นักศึกษา|กล้อง|ศาลเจ้า|ลึกลับ)/.test(combined)) {
+    if (/(นักศึกษา|กล้อง|ศาลเจ้า|ลึกลับ|นักปราชญ์)/.test(combined)) {
       return PRESET_ANIME_PORTRAITS.sora;
+    }
+    if (/(ต่างโลก|ผู้กล้า|นักผจญภัย|isekai|พเนจร)/.test(combined)) {
+      return PRESET_ANIME_PORTRAITS.ren;
     }
     return ARCHETYPE_ANIME_PORTRAITS.knight_m;
   }
 
   return ARCHETYPE_ANIME_PORTRAITS.mystic_n;
 }
+
+export function resolveUniqueCharacterPortrait({
+  name = '',
+  gender = '',
+  role = '',
+  appearance = '',
+  mood = '',
+  genre = '',
+  explicitUrl,
+  variantOffset = 0,
+  excludeUrls,
+  seed = '',
+}: {
+  name?: string;
+  gender?: string;
+  role?: string;
+  appearance?: string;
+  mood?: string;
+  genre?: string;
+  explicitUrl?: string;
+  variantOffset?: number;
+  excludeUrls?: Iterable<string>;
+  seed?: string;
+}): { url: string; exhaustedCatalog: boolean } {
+  const excluded = new Set<string>(excludeUrls ? Array.from(excludeUrls).filter(Boolean) : []);
+  const explicitNorm = gender ? normalizeGenderOption(gender) : null;
+
+  // 1. Keep explicitUrl if gender-compatible and not duplicated
+  if (
+    explicitUrl &&
+    (!explicitUrl.startsWith('data:image/svg+xml') || isProceduralAnimePortrait(explicitUrl)) &&
+    (!explicitNorm || isPortraitCompatibleWithGender(explicitUrl, explicitNorm)) &&
+    !excluded.has(explicitUrl)
+  ) {
+    return { url: explicitUrl, exhaustedCatalog: false };
+  }
+
+  // 2. Try ideal curated candidate without explicitUrl
+  const ideal = pickBasePortraitWithoutExclusions({
+    name,
+    gender,
+    role,
+    appearance,
+    mood,
+    genre,
+    variantOffset,
+  });
+  if (!excluded.has(ideal)) {
+    return { url: ideal, exhaustedCatalog: false };
+  }
+
+  // 3. Pick an unused portrait from the strictly gender-matched catalog pool
+  const resolvedGender = explicitNorm || getPortraitCatalogGender(ideal) || 'ไม่ระบุ';
+  const genderPool = getPortraitsForGender(resolvedGender);
+  const available = genderPool.filter((item) => !excluded.has(item.url));
+  if (available.length > 0) {
+    const startIdx = (hashSeedString(`${name}|${role}|${seed}`) + variantOffset) % available.length;
+    return { url: available[startIdx].url, exhaustedCatalog: false };
+  }
+
+  // 4. Gender pool exhausted inside this story -> create unique procedural anime SVG and flag for AI paint overflow
+  let proceduralIdx = Math.max(0, variantOffset);
+  let fallbackUrl = generateUniqueProceduralAnimePortrait({
+    name,
+    gender: resolvedGender,
+    role,
+    seed,
+    variantIndex: proceduralIdx,
+  });
+  while (excluded.has(fallbackUrl) && proceduralIdx < 48) {
+    proceduralIdx += 1;
+    fallbackUrl = generateUniqueProceduralAnimePortrait({
+      name,
+      gender: resolvedGender,
+      role,
+      seed,
+      variantIndex: proceduralIdx,
+    });
+  }
+  return { url: fallbackUrl, exhaustedCatalog: true };
+}
+
+export function resolveCharacterAnimePortrait({
+  name = '',
+  gender = '',
+  role = '',
+  appearance = '',
+  mood = '',
+  genre = '',
+  explicitUrl,
+  variantOffset = 0,
+  excludeUrls,
+}: {
+  name?: string;
+  gender?: string;
+  role?: string;
+  appearance?: string;
+  mood?: string;
+  genre?: string;
+  explicitUrl?: string;
+  variantOffset?: number;
+  excludeUrls?: Iterable<string>;
+}): string {
+  if (excludeUrls) {
+    return resolveUniqueCharacterPortrait({
+      name,
+      gender,
+      role,
+      appearance,
+      mood,
+      genre,
+      explicitUrl,
+      variantOffset,
+      excludeUrls,
+    }).url;
+  }
+  return pickBasePortraitWithoutExclusions({
+    name,
+    gender,
+    role,
+    appearance,
+    mood,
+    genre,
+    explicitUrl,
+    variantOffset,
+  });
+}
+
+export function synchronizeCharacterIdentity<
+  T extends {
+    name: string;
+    gender?: string;
+    role?: string;
+    appearance?: string;
+    mood?: string;
+    portraitUrl?: string;
+  },
+>(
+  character: T,
+  opts?: { genre?: string; forcePortraitRefresh?: boolean; excludeUrls?: Iterable<string> },
+): T & { gender: GenderOption; portraitUrl: string } {
+  const lockedGender = normalizeGenderOption(character.gender);
+  const currentUrl = opts?.forcePortraitRefresh ? undefined : character.portraitUrl;
+  const resolvedPortrait = resolveCharacterAnimePortrait({
+    name: character.name,
+    gender: lockedGender,
+    role: character.role,
+    appearance: character.appearance,
+    mood: character.mood,
+    genre: opts?.genre,
+    explicitUrl: currentUrl,
+    excludeUrls: opts?.excludeUrls,
+  });
+
+  return {
+    ...character,
+    gender: lockedGender,
+    portraitUrl: resolvedPortrait,
+  };
+}
+

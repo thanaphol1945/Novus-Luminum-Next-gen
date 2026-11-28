@@ -219,9 +219,85 @@ export function buildInitialTacticalState(session: SessionState): TacticalCombat
     active: false,
     round: 1,
     selectedSkillIds: firstTwoSkills,
-    enemy: generateWorldEnemy(session),
+    enemy: null,
+    encounterId: undefined,
+    encounterSource: undefined,
+    combatRewardsTurn: session.turn || 1,
+    encountersResolvedThisTurn: 0,
+    rewardEligible: false,
     totalDamageDealt: 0,
     victoriesCount: 0,
+  };
+}
+
+export function startTacticalEncounter(
+  session: SessionState,
+  source: 'ai_scene' | 'travel_ambush' | 'story_crisis',
+  hint?: TurnResult['tacticalEnemyHint'] | null,
+): SessionState {
+  const prevTac = session.tacticalState || buildInitialTacticalState(session);
+  const currentTurn = session.turn || 1;
+  const sameTurn = (prevTac.combatRewardsTurn ?? 0) === currentTurn;
+  const resolvedThisTurn = sameTurn ? prevTac.encountersResolvedThisTurn || 0 : 0;
+  const rewardEligible = resolvedThisTurn < 2;
+  const enemy = generateWorldEnemy(session, hint);
+  const encounterId = `enc-${currentTurn}-${Date.now()}-${Math.floor(Math.random() * 1000)}`;
+
+  return {
+    ...session,
+    tacticalState: {
+      ...prevTac,
+      active: true,
+      round: 1,
+      selectedSkillIds:
+        prevTac.selectedSkillIds && prevTac.selectedSkillIds.length > 0
+          ? prevTac.selectedSkillIds
+          : (session.rpg?.skills || []).slice(0, 2).map((s) => s.id),
+      enemy,
+      encounterId,
+      encounterSource: source,
+      combatRewardsTurn: currentTurn,
+      encountersResolvedThisTurn: resolvedThisTurn,
+      rewardEligible,
+      lastClashSummary: `เผชิญหน้าศัตรู: ${enemy.name}${
+        rewardEligible ? '' : ' (โควต้ารางวัลต่อเทิร์นเต็มแล้ว — ปะทะเพื่อเอาตัวรอด)'
+      }`,
+    },
+  };
+}
+
+export function fleeTacticalCombat(session: SessionState): {
+  ok: boolean;
+  message: string;
+  session: SessionState;
+} {
+  const baseTac = session.tacticalState || buildInitialTacticalState(session);
+  if (!baseTac.active || !baseTac.enemy) {
+    return {
+      ok: false,
+      message: 'ขณะนี้ไม่มีการปะทะที่ต้องถอนตัว',
+      session,
+    };
+  }
+  const enemyName = baseTac.enemy.name;
+  const msg = `ถอนตัวออกจากการปะทะกับ ${enemyName} สำเร็จ`;
+  return {
+    ok: true,
+    message: msg,
+    session: {
+      ...session,
+      tacticalState: {
+        ...baseTac,
+        active: false,
+        round: 1,
+        enemy: null,
+        encounterId: undefined,
+        encounterSource: undefined,
+        rewardEligible: false,
+        lastClashSummary: msg,
+      },
+      memories: [...(session.memories || []), msg],
+    },
   };
 }
 
@@ -257,7 +333,16 @@ export function executeTacticalClash(
   comboTriggered?: SkillComboDefinition | null;
 } {
   const baseTac = session.tacticalState || buildInitialTacticalState(session);
-  const enemy = baseTac.enemy || generateWorldEnemy(session);
+  if (!baseTac.active || !baseTac.enemy) {
+    return {
+      ok: false,
+      victory: false,
+      damageDealt: 0,
+      message: 'ขณะนี้ไม่มีศัตรูอยู่ในฉากปะทะ — ดำเนินเนื้อเรื่องหรือสำรวจพื้นที่เสี่ยงเพื่อเข้าสู่การต่อสู้จริง',
+      session,
+    };
+  }
+  const enemy = baseTac.enemy;
   const partyLineup =
     Array.isArray(session.partyLineup) && session.partyLineup.length > 0
       ? session.partyLineup
@@ -337,14 +422,22 @@ export function executeTacticalClash(
   const nextHp = Math.max(1, Math.min(session.rpg.maxHp, session.rpg.hp - playerDamageTaken));
   const nextMp = Math.max(0, Math.min(session.rpg.maxMp, session.rpg.mp - rawMpCost + mpRecover));
 
-  // Grant skill mastery XP for skills chained in combat
+  const currentTurn = session.turn || 1;
+  const sameTurn = (baseTac.combatRewardsTurn ?? currentTurn) === currentTurn;
+  const prevResolvedThisTurn = sameTurn ? baseTac.encountersResolvedThisTurn || 0 : 0;
+  const canGrantRewards = baseTac.rewardEligible !== false && prevResolvedThisTurn < 2;
+
+  // Grant skill mastery XP for skills chained in combat (respecting per-turn cap on mastery spam when cap reached)
   const trainedIds = new Set(activeSkills.map((s) => s.id));
   const bonusTrainXp = computeStrongholdBonuses(session.stronghold).bonusMasteryXp;
-  const nextSkills = session.rpg.skills.map((s) =>
-    trainedIds.has(s.id)
-      ? grantSkillMastery(s, (combo ? 32 : 20) + bonusTrainXp, { incrementUse: true }).skill
-      : s,
-  );
+  const nextSkills =
+    canGrantRewards
+      ? session.rpg.skills.map((s) =>
+          trainedIds.has(s.id)
+            ? grantSkillMastery(s, (combo ? 32 : 20) + bonusTrainXp, { incrementUse: true }).skill
+            : s,
+        )
+      : session.rpg.skills;
 
   let nextGold = session.rpg.gold;
   let nextXp = session.rpg.xp;
@@ -357,18 +450,24 @@ export function executeTacticalClash(
   let nextMap = session.map;
 
   if (victory) {
-    nextGold += enemy.rewardGold;
-    nextXp += enemy.rewardXp;
-    while (nextXp >= nextXpToNext) {
-      nextXp -= nextXpToNext;
-      nextLevel += 1;
-      nextUnspent += 2;
-      nextXpToNext = Math.round(nextXpToNext * 1.35);
-      nextMaxHp += 15;
-      nextMaxMp += 10;
-    }
-    if (enemy.lootItem && !nextItems.includes(enemy.lootItem) && nextItems.length < (session.rpg.maxInventorySlots || 8)) {
-      nextItems.push(enemy.lootItem);
+    if (canGrantRewards) {
+      nextGold += enemy.rewardGold;
+      nextXp += enemy.rewardXp;
+      while (nextXp >= nextXpToNext) {
+        nextXp -= nextXpToNext;
+        nextLevel += 1;
+        nextUnspent += 2;
+        nextXpToNext = Math.round(nextXpToNext * 1.35);
+        nextMaxHp += 15;
+        nextMaxMp += 10;
+      }
+      if (
+        enemy.lootItem &&
+        !nextItems.includes(enemy.lootItem) &&
+        nextItems.length < (session.rpg.maxInventorySlots || 8)
+      ) {
+        nextItems.push(enemy.lootItem);
+      }
     }
     nextMap = {
       ...session.map,
@@ -385,7 +484,9 @@ export function executeTacticalClash(
   }
 
   const summary = victory
-    ? `พิชิต ${enemy.name} ด้วยความเสียหาย ${damageDealt}${combo ? ` (${combo.name})` : ''}! ได้รับ +${enemy.rewardGold}G · +${enemy.rewardXp}XP`
+    ? canGrantRewards
+      ? `พิชิต ${enemy.name} ด้วยความเสียหาย ${damageDealt}${combo ? ` (${combo.name})` : ''}! ได้รับ +${enemy.rewardGold}G · +${enemy.rewardXp}XP`
+      : `พิชิต ${enemy.name} ด้วยความเสียหาย ${damageDealt}${combo ? ` (${combo.name})` : ''}! (โควต้ารางวัลต่อเทิร์นเต็มแล้ว — ดำเนินเนื้อเรื่องต่อเพื่อรีเซ็ต)`
     : `${
         action === 'defend_counter'
           ? 'ตั้งรับและสวนกลับ'
@@ -403,13 +504,20 @@ export function executeTacticalClash(
         active: false,
         round: 1,
         selectedSkillIds: baseTac.selectedSkillIds,
-        enemy: generateWorldEnemy({ ...session, rpg: { ...session.rpg, level: nextLevel } }),
+        enemy: null,
+        encounterId: undefined,
+        encounterSource: undefined,
+        combatRewardsTurn: currentTurn,
+        encountersResolvedThisTurn: prevResolvedThisTurn + 1,
+        lastVictoryTurn: currentTurn,
+        rewardEligible: false,
         lastClashSummary: summary,
         lastComboName: combo?.name,
         totalDamageDealt: (baseTac.totalDamageDealt || 0) + damageDealt,
         victoriesCount: (baseTac.victoriesCount || 0) + 1,
       }
     : {
+        ...baseTac,
         active: true,
         round: baseTac.round + 1,
         selectedSkillIds: baseTac.selectedSkillIds,

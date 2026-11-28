@@ -45,6 +45,7 @@ import { MangaStage } from './components/MangaStage';
 import { PlayHistoryView } from './components/PlayHistoryView';
 import { RelationshipsTabView } from './components/relationships/RelationshipsTabView';
 import { SettingsWorkspaceView } from './components/settings/SettingsWorkspaceView';
+import { StageAiStatusAndOutbox } from './components/ai/StageAiStatusAndOutbox';
 import { StorytellerGenesisBar } from './components/StorytellerGenesisBar';
 import { TacticalCombatTray } from './components/tactical/TacticalCombatTray';
 import { TravelEncounterModal } from './components/TravelEncounterModal';
@@ -77,9 +78,18 @@ import {
   resetAiCooldown,
 } from './services/api';
 import {
+  enqueuePendingTurnAction,
+  getPendingActionsForSession,
+  loadPendingOutbox,
+  removePendingTurnAction,
+  savePendingOutbox,
+  updatePendingTurnActionStatus,
+} from './services/ai/outboxStore';
+import {
   resolveNormalizedFreeMode,
   type AiRuntimeSnapshot,
 } from './services/ai/requestManager';
+import { isTurnRetrySkippedError } from './services/ai/turnBackoff';
 import {
   FREE_PROVIDER_SPECS,
   getFreeModelSpec,
@@ -96,6 +106,7 @@ import type {
   AffinityLogEntry,
   AppSettings,
   BaseFacilityId,
+  BusinessSectorId,
   CitySubLocation,
   DiceCheckResult,
   EmotionKey,
@@ -107,10 +118,12 @@ import type {
   GearItem,
   GenderOption,
   InputMode,
+  KingdomDistrictType,
   MapIconKey,
   MapNode,
   MemoryAnchor,
   PartyRole,
+  PendingTurnAction,
   PlayHistoryItem,
   RpgState,
   RpgStats,
@@ -149,6 +162,7 @@ import {
 import {
   evaluateCrossPowerTitleAndRole,
   inferPowerCategoryFromText,
+  synthesizeGenreCohesion,
 } from './utils/genrePowerEncyclopedia';
 import {
   applyHaremTurnUpdates,
@@ -232,16 +246,31 @@ import { evaluateAndQueueNpcDrama, resolveNpcDramaChoice } from './utils/npcSimu
 import {
   computeEffectiveStats,
   executeTacticalClash,
-  generateWorldEnemy,
+  fleeTacticalCombat,
   setPartyMemberRole,
+  startTacticalEncounter,
   toggleTacticalSkillSelection,
 } from './utils/tactical/combatEngine';
 import {
+  collectUsedPortraitUrls,
   computeTtsProsody,
   getVoiceToneProfile,
+  isPortraitCompatibleWithGender,
   parseSpeechSegments,
   resolveCharacterAnimePortrait,
+  resolveUniqueCharacterPortrait,
+  synchronizeCharacterIdentity,
 } from './utils/voiceTone';
+import type { AuthorityTier } from './utils/coherence/worldCoherenceEngine';
+import {
+  applySovereignTurnUpdates,
+  developKingdomDomain,
+  enactSovereignDecree,
+  establishBusinessVenture,
+  finalizePoliticalMarriage,
+  proposePoliticalMarriage,
+  upgradeBusinessVenture,
+} from './utils/sovereign/sovereignEngine';
 
 function renderFormattedStoryText(text: string) {
   const paragraphs = text.split(/\n+/).filter((p) => p.trim().length > 0);
@@ -277,12 +306,15 @@ export default function App() {
   const [storytellerDraft, setStorytellerDraft] = useState<StorytellerGenesisInput>(() => ({
     promptText: '',
     genres: [],
-    worldScale: 'multiverse',
+    worldScale: 'kingdom',
     outerWorldConcept: '',
     powerSystems: [],
+    powerSpecs: [],
+    sovereignPreset: 'noble_house',
     companionMode: 'auto',
     protagonistName: '',
     protagonistGender: undefined,
+    protagonistPortraitUrl: undefined,
     adultProfile: { ...DEFAULT_ADULT_PROFILE },
     haremEnabled: false,
     haremTone: 'romantic',
@@ -330,8 +362,19 @@ export default function App() {
 
   const [aiServerConfigured, setAiServerConfigured] = useState<boolean | null>(null);
   const [aiRuntime, setAiRuntime] = useState<AiRuntimeSnapshot>(() => aiRequestManager.getSnapshot());
+  const [pendingOutbox, setPendingOutbox] = useState<PendingTurnAction[]>(() => loadPendingOutbox());
+  const [isRecoveringAi, setIsRecoveringAi] = useState(false);
   const [selectedCharModeId, setSelectedCharModeId] = useState<string | null>(null);
   const [isSendingCharChat, setIsSendingCharChat] = useState(false);
+
+  useEffect(() => {
+    savePendingOutbox(pendingOutbox);
+  }, [pendingOutbox]);
+
+  const sessionOutbox = useMemo(
+    () => getPendingActionsForSession(pendingOutbox, session.sessionId),
+    [pendingOutbox, session.sessionId],
+  );
   const [confirmModal, setConfirmModal] = useState<{
     title: string;
     description: string;
@@ -448,6 +491,36 @@ export default function App() {
     setIsRefreshingSug(false);
     setIsPaintingScene(false);
     showToast('ยกเลิกคำสั่ง AI แล้ว', 'info');
+  };
+
+  const handleRecoverAiNow = async (autoResendTopOutbox = true) => {
+    if (isRecoveringAi) return;
+    setIsRecoveringAi(true);
+    try {
+      const health = await resetAiCooldown();
+      setAiServerConfigured(health.aiConfigured);
+      clearAiError();
+      if (!health.aiConfigured) {
+        showToast('รีเฟรชสถานะแล้ว (ยังไม่พบ API Key บนเซิร์ฟเวอร์)', 'info');
+        return;
+      }
+      if (autoResendTopOutbox && sessionOutbox.length > 0 && !isGenerating && !isGeneratingOpening && !isGeneratingRecap) {
+        showToast('กู้คืนสถานะ AI แล้ว กำลังส่งคำสั่งค้างส่งต่อทันที...', 'info');
+        void handleResendOutboxAction(sessionOutbox[0]);
+      } else {
+        showToast('รีเฟรชสถานะและกู้คืนคิว AI เรียบร้อยแล้ว', 'success');
+      }
+    } catch {
+      aiRequestManager.clearCooldown();
+      clearAiError();
+      showToast('ล้างสถานะ Cooldown ฝั่งเครื่องแล้ว', 'info');
+    } finally {
+      setIsRecoveringAi(false);
+    }
+  };
+
+  const handleSkipAutoRetryToOutbox = () => {
+    aiRequestManager.requestSkipAutoRetry();
   };
 
   const pushFloatingPopups = (items: Array<Omit<FloatingStatPopup, 'id'>>) => {
@@ -675,6 +748,7 @@ export default function App() {
           }
         : world;
     const baseSession = createInitialSession(effectiveWorld);
+    setPortraitImages({});
     setActiveTab('play');
     setStoryTab('stage');
 
@@ -682,12 +756,15 @@ export default function App() {
       setStorytellerDraft({
         promptText: '',
         genres: [],
-        worldScale: effectiveWorld.worldScale || 'multiverse',
+        worldScale: effectiveWorld.worldScale || 'kingdom',
         outerWorldConcept: '',
         powerSystems: [],
+        powerSpecs: effectiveWorld.powerSpecs ? [...effectiveWorld.powerSpecs] : [],
+        sovereignPreset: effectiveWorld.sovereignPreset || 'noble_house',
         companionMode: 'auto',
         protagonistName: '',
         protagonistGender: undefined,
+        protagonistPortraitUrl: undefined,
         adultProfile: { ...DEFAULT_ADULT_PROFILE },
         haremEnabled: false,
         haremTone: 'romantic',
@@ -699,7 +776,7 @@ export default function App() {
         storytellerPendingSetup: true,
       });
       clearAiError();
-      showToast('เข้าสู่ Storyteller Fantasy แล้ว — เลือกหมวดที่ต้องการและพิมพ์เล่าในแชทได้เลย', 'info');
+      showToast('เข้าสู่ Storyteller Fantasy แล้ว — เลือกเทมเพลตหรือปรับแนวเรื่อง พลัง และบทบาทอิสระได้เลย', 'info');
       return;
     }
 
@@ -733,6 +810,9 @@ export default function App() {
       const freeMode = resolveNormalizedFreeMode(settings);
       const openingRes = await aiRequestManager.execute({
         mode: freeMode,
+        priority: 'story',
+        autoRetryShortCooldown: true,
+        maxAutoRetries: 1,
         signal: controller.signal,
         remoteCall: () =>
           requestAiDynamicOpening(
@@ -847,22 +927,23 @@ export default function App() {
   };
 
   const openWorldCustomizer = (world: WorldConfig) => {
-    setCustomizeDraft({
-      ...world,
-      hasCompanion: world.hasCompanion !== false && Boolean(world.companion?.name),
-      worldBoundaries: world.worldBoundaries || world.worldRules || '',
-      toneTags: Array.isArray(world.toneTags) ? [...world.toneTags] : [],
-      haremConfig: normalizeHaremConfig(world.haremConfig, false),
-      protagonist: {
+    const syncedProtagonist = synchronizeCharacterIdentity(
+      {
         ...world.protagonist,
         gender: world.protagonist.gender || 'ชาย',
       },
-      companion: world.companion
-        ? {
+      { genre: world.genre },
+    );
+    const syncedCompanion = world.companion
+      ? synchronizeCharacterIdentity(
+          {
             ...world.companion,
             gender: world.companion.gender || 'หญิง',
-          }
-        : {
+          },
+          { genre: world.genre },
+        )
+      : synchronizeCharacterIdentity(
+          {
             name: '',
             gender: 'หญิง',
             role: 'พันธมิตร',
@@ -870,6 +951,19 @@ export default function App() {
             personality: 'เป็นธรรมชาติ',
             initialMood: 'สังเกตการณ์',
           },
+          { genre: world.genre },
+        );
+
+    setCustomizeDraft({
+      ...world,
+      hasCompanion: world.hasCompanion !== false && Boolean(world.companion?.name),
+      worldBoundaries: world.worldBoundaries || world.worldRules || '',
+      toneTags: Array.isArray(world.toneTags) ? [...world.toneTags] : [],
+      powerSpecs: Array.isArray(world.powerSpecs) ? world.powerSpecs.map((s) => ({ ...s })) : [],
+      sovereignPreset: world.sovereignPreset || 'wanderer',
+      haremConfig: normalizeHaremConfig(world.haremConfig, false),
+      protagonist: syncedProtagonist,
+      companion: syncedCompanion,
       itemsText: (world.initialItems || []).join(', '),
     });
     setSaveCustomizedAsCopy(false);
@@ -884,26 +978,55 @@ export default function App() {
       .map((s) => s.trim())
       .filter(Boolean);
 
+    const effectiveGenre = customizeDraft.genre || (customizeDraft.toneTags || []).join(' • ') || 'Fantasy';
+    const syncedPro = synchronizeCharacterIdentity(customizeDraft.protagonist, {
+      genre: effectiveGenre,
+    });
     const compObj =
       customizeDraft.hasCompanion && customizeDraft.companion
-        ? {
-            ...customizeDraft.companion,
-            name: (customizeDraft.companion.name || '').trim() || 'คู่บทบาทนิรนาม',
-            gender: customizeDraft.companion.gender || 'ไม่ระบุ',
-          }
+        ? synchronizeCharacterIdentity(
+            {
+              ...customizeDraft.companion,
+              name: (customizeDraft.companion.name || '').trim() || 'คู่บทบาทนิรนาม',
+              gender: customizeDraft.companion.gender || 'ไม่ระบุ',
+            },
+            { genre: effectiveGenre },
+          )
         : null;
 
-    const finalWorld: WorldConfig = {
+    const nextSpecs = Array.isArray(customizeDraft.powerSpecs) ? customizeDraft.powerSpecs : [];
+    const nextPowerTags =
+      nextSpecs.length > 0
+        ? Array.from(new Set(nextSpecs.map((s) => s.encyclopediaId || s.name).filter(Boolean)))
+        : customizeDraft.powerTags;
+    const nextPowerSystem =
+      nextSpecs.length > 0
+        ? nextSpecs.map((s) => (s.description ? `${s.name} (${s.description})` : s.name)).join(' + ')
+        : customizeDraft.powerSystem;
+    const nextCohesion = synthesizeGenreCohesion(
+      customizeDraft.toneTags?.length ? customizeDraft.toneTags : effectiveGenre.split(/[•·,/]+/).map((s) => s.trim()).filter(Boolean),
+      nextSpecs.length > 0 ? nextSpecs : nextPowerTags || [],
+      customizeDraft.worldScale || 'kingdom',
+    );
+
+    const finalWorld: WorldConfig = normalizeWorldConfig({
       ...customizeDraft,
       id: saveCustomizedAsCopy ? `custom-${Date.now()}` : customizeDraft.id,
       isCustom: saveCustomizedAsCopy ? true : Boolean(customizeDraft.isCustom),
       badge: saveCustomizedAsCopy ? 'CUSTOM EDITION' : customizeDraft.badge || 'ANIME WORLD',
       tropeCategory: saveCustomizedAsCopy ? 'custom' : customizeDraft.tropeCategory,
       title: (customizeDraft.title || 'โลกอนิเมะใหม่').trim(),
+      genre: effectiveGenre,
       worldBoundaries: (customizeDraft.worldBoundaries || customizeDraft.worldRules || '').trim(),
       initialItems: parsedItems,
+      powerTags: nextPowerTags,
+      powerSpecs: nextSpecs,
+      powerSystem: nextPowerSystem,
+      sovereignPreset: customizeDraft.sovereignPreset || 'wanderer',
+      genreCohesion: nextCohesion,
+      protagonist: syncedPro,
       companion: compObj,
-    };
+    });
 
     if (saveCustomizedAsCopy) {
       setCustomWorlds((prev) => [finalWorld, ...prev]);
@@ -1156,6 +1279,8 @@ export default function App() {
 
     const newlyEncounteredRaces: NonNullable<TurnResult['discoveredRaces']> = [];
 
+    const usedPortraitsInBatch = collectUsedPortraitUrls({ ...base, cast: nextCast });
+
     if (Array.isArray(result.newCharacters)) {
       for (const nc of result.newCharacters) {
         if (
@@ -1186,6 +1311,7 @@ export default function App() {
             secret: nc.secret,
             voiceTone: nc.voiceTone,
             portraitUrl: nc.portraitUrl,
+            excludeUrls: usedPortraitsInBatch,
             genre: base.world.genre,
             stats: nc.stats,
             skills: nc.skills,
@@ -1195,6 +1321,9 @@ export default function App() {
             initialKnownFields: nc.initialKnownFields,
             isNewlyEncountered: true,
           });
+          if (generatedNpc.portraitUrl) {
+            usedPortraitsInBatch.add(generatedNpc.portraitUrl);
+          }
           if (base.harem?.enabled && (nc.isHeroine || nc.gender === 'หญิง')) {
             generatedNpc.haremStatus = 'candidate';
             generatedNpc.haremArchetype =
@@ -1394,8 +1523,10 @@ export default function App() {
       userMessage.text,
     );
 
-    const nextProtagonist = {
+    const nextProtagonistRaw = {
       ...base.world.protagonist,
+      gender: result.protagonistUpdate?.gender || base.world.protagonist.gender,
+      appearance: result.protagonistUpdate?.appearance?.trim() || base.world.protagonist.appearance,
       role: result.protagonistUpdate?.role?.trim() || base.world.protagonist.role,
       persona:
         result.protagonistUpdate?.persona?.trim() ||
@@ -1405,6 +1536,13 @@ export default function App() {
       personalityProfile: personalityRes.profile,
       currentEmotion: nextProtagonistEmotion,
     };
+    const nextProtagonist = synchronizeCharacterIdentity(nextProtagonistRaw, {
+      genre: base.world.genre,
+      excludeUrls: collectUsedPortraitUrls({ ...base, cast: haremSyncedCast }, { ignoreProtagonist: true }),
+      forcePortraitRefresh:
+        Boolean(result.protagonistUpdate?.gender) &&
+        result.protagonistUpdate?.gender !== base.world.protagonist.gender,
+    });
 
     const raceRes = mergeDiscoveredRaces(
       base.races,
@@ -1617,21 +1755,35 @@ export default function App() {
     const baseFamilyTree =
       tickedSession.familyTree ||
       buildInitialFamilyTree(tickedSession.world, witnessRes.nextCast, nextTurn);
-    const nextFamilyTree = applyAiFamilyUpdates(
+    let nextFamilyTree = applyAiFamilyUpdates(
       baseFamilyTree,
       result.familyUpdates,
       witnessRes.nextCast,
       nextTurn,
     );
+    const proNode = nextFamilyTree.nodes.find((n) => n.isProtagonist || n.id === 'fam-protagonist');
+    if (proNode) {
+      nextFamilyTree = updateFamilyNode(nextFamilyTree, proNode.id, {
+        name: tickedSession.world.protagonist.name,
+        gender: tickedSession.world.protagonist.gender,
+        roleTitle: tickedSession.world.protagonist.role,
+        portraitUrl: tickedSession.world.protagonist.portraitUrl,
+      });
+    }
 
-    const preBusSession: SessionState = {
-      ...tickedSession,
-      cast: witnessRes.nextCast,
-      familyTree: nextFamilyTree,
-      consequenceFlags: nextFlags,
-      storyBranches: nextBranches,
-      worldEventLedger: nextLedger,
-    };
+    const sovereignSyncedSession = applySovereignTurnUpdates(
+      {
+        ...tickedSession,
+        cast: witnessRes.nextCast,
+        familyTree: nextFamilyTree,
+        consequenceFlags: nextFlags,
+        storyBranches: nextBranches,
+        worldEventLedger: nextLedger,
+      },
+      result,
+    );
+
+    const preBusSession: SessionState = sovereignSyncedSession;
 
     const turnDomainEvents: StoryDomainEvent[] = [];
     if (affinityDelta !== 0) {
@@ -1723,6 +1875,26 @@ export default function App() {
         },
       });
     }
+    if (Array.isArray(result.businessUpdates) && result.businessUpdates.length > 0) {
+      turnDomainEvents.push({
+        id: `evt-turn-biz-${nextTurn}-${Date.now()}`,
+        type: 'business_established',
+        sourceSystem: 'sovereign',
+        turn: nextTurn,
+        summary: `กิจการ "${result.businessUpdates[0].name}" อัปเดตสถานะในเนื้อเรื่อง`,
+        payload: { ventureName: result.businessUpdates[0].name },
+      });
+    }
+    if (Array.isArray(result.marriageUpdates) && result.marriageUpdates.length > 0) {
+      turnDomainEvents.push({
+        id: `evt-turn-mar-${nextTurn}-${Date.now()}`,
+        type: 'political_marriage_proposed',
+        sourceSystem: 'sovereign',
+        turn: nextTurn,
+        summary: `พันธะวิวาห์การเมือง: ${result.marriageUpdates[0].partnerName} (${result.marriageUpdates[0].status})`,
+        payload: { partnerName: result.marriageUpdates[0].partnerName },
+      });
+    }
 
     let enrichedPreBus: SessionState = preBusSession;
 
@@ -1775,23 +1947,9 @@ export default function App() {
       }
     }
 
-    // Handle Tactical Enemy Hint from TurnResult
+    // Handle Tactical Enemy Hint from TurnResult (strictly encounter-gated)
     if (result.tacticalEnemyHint?.name) {
-      const nextEnemy = generateWorldEnemy(enrichedPreBus, result.tacticalEnemyHint);
-      enrichedPreBus = {
-        ...enrichedPreBus,
-        tacticalState: {
-          active: true,
-          round: 1,
-          selectedSkillIds:
-            enrichedPreBus.tacticalState?.selectedSkillIds ||
-            nextRpg.skills.slice(0, 2).map((s) => s.id),
-          enemy: nextEnemy,
-          totalDamageDealt: enrichedPreBus.tacticalState?.totalDamageDealt || 0,
-          victoriesCount: enrichedPreBus.tacticalState?.victoriesCount || 0,
-          lastClashSummary: `ศัตรูปรากฏตัวในฉาก: ${nextEnemy.name}`,
-        },
-      };
+      enrichedPreBus = startTacticalEncounter(enrichedPreBus, 'ai_scene', result.tacticalEnemyHint);
     }
 
     // Evaluate NPC Drama triggers (from AI or relationship thresholds)
@@ -1807,6 +1965,7 @@ export default function App() {
     text: string,
     mode: InputMode,
     rerollPrevious = '',
+    outboxItemId?: string,
   ): Promise<boolean> => {
     const cleanText = text.trim();
     if (!cleanText) return false;
@@ -1836,6 +1995,8 @@ export default function App() {
     try {
       const turnExec = await aiRequestManager.execute({
         mode: freeMode,
+        priority: 'story',
+        autoRetryShortCooldown: false,
         signal: controller.signal,
         remoteCall: async () => {
           try {
@@ -1847,14 +2008,19 @@ export default function App() {
               rerollPrevious,
               {
                 signal: controller.signal,
-                onStatus: ({ stage, label }) => {
+                onStatus: ({ stage, label, reset }) => {
+                  if (reset) setStreamingText('');
                   const targetName = label || activeProviderLabel;
-                  if (stage === 'fallback') {
+                  if (stage === 'retrying') {
+                    setStreamStatusLabel(label || 'กำลังรอจังหวะลองส่งซ้ำอัตโนมัติ...');
+                  } else if (stage === 'fallback') {
                     setStreamStatusLabel(`สลับไปใช้โมเดลสำรองฟรี (${targetName})...`);
                   } else if (stage === 'streaming') {
                     setStreamStatusLabel(`กำลังเขียนเนื้อเรื่อง (${targetName})...`);
                   } else {
-                    setStreamStatusLabel(`กำลังเชื่อมต่อ ${targetName} Free Tier...`);
+                    setStreamStatusLabel(
+                      label || `กำลังเชื่อมต่อ ${targetName} Free Tier...`,
+                    );
                   }
                 },
                 onChunk: (accumulated) => {
@@ -1900,6 +2066,61 @@ export default function App() {
       }
       setSession(updated);
 
+      // Background AI portrait overflow for new NPCs when curated gender catalog is exhausted
+      const overflowNpcs = updated.cast
+        .filter(
+          (c) =>
+            c.pendingAiPortrait &&
+            !baseSession.cast.some((prevC) => prevC.id === c.id),
+        )
+        .slice(0, 2);
+      if (overflowNpcs.length > 0) {
+        const targetSessId = updated.sessionId;
+        const genreSnapshot = updated.world.genre;
+        const matureSnapshot = Boolean(updated.matureMode);
+        for (const npc of overflowNpcs) {
+          void aiRequestManager
+            .execute({
+              mode: freeMode,
+              priority: 'background',
+              coalesceKey: `portrait:${targetSessId}:${npc.id}`,
+              suppressGlobalCooldown: true,
+              remoteCall: () =>
+                requestAiPortrait(
+                  {
+                    name: npc.name,
+                    gender: npc.gender,
+                    role: npc.role,
+                    appearance: npc.appearance || npc.role,
+                    mood: npc.mood || 'สงบนิ่ง',
+                    genre: genreSnapshot,
+                    voiceTone: npc.voiceTone,
+                    matureMode: matureSnapshot,
+                  },
+                  settings,
+                ),
+            })
+            .then((res) => {
+              if (!res.data) return;
+              const aiUrl = res.data;
+              setPortraitImages((prev) => ({ ...prev, [npc.id]: aiUrl }));
+              setSession((curr) =>
+                curr.sessionId !== targetSessId
+                  ? curr
+                  : {
+                      ...curr,
+                      cast: curr.cast.map((c) =>
+                        c.id === npc.id
+                          ? { ...c, portraitUrl: aiUrl, pendingAiPortrait: false }
+                          : c,
+                      ),
+                    },
+              );
+            })
+            .catch(() => {});
+        }
+      }
+
       // Auto-consolidate long-term memory anchor every 4 turns seamlessly in the background
       if (nextTurn >= 4 && nextTurn % 4 === 0 && mode === 'ic') {
         const targetSessionId = updated.sessionId;
@@ -1926,6 +2147,9 @@ export default function App() {
           aiRequestManager
             .execute({
               mode: freeMode,
+              priority: 'background',
+              coalesceKey: `memory:${targetSessionId}:${turnRangeLabel}`,
+              suppressGlobalCooldown: true,
               remoteCall: () => requestAiMemorySummary(updated, settings),
             })
             .then((res) => {
@@ -2154,6 +2378,18 @@ export default function App() {
       }
 
       clearAiError();
+      setPendingOutbox((prev) =>
+        outboxItemId
+          ? removePendingTurnAction(prev, outboxItemId)
+          : prev.filter(
+              (item) =>
+                !(
+                  item.sessionId === baseSession.sessionId &&
+                  item.userInput === cleanText &&
+                  item.mode === mode
+                ),
+            ),
+      );
       if (settings.ttsAutoPlay) {
         const latestNarrator = updated.messages[updated.messages.length - 1];
         if (latestNarrator) handleSpeakThai(latestNarrator, true);
@@ -2161,10 +2397,46 @@ export default function App() {
       return true;
     } catch (err) {
       if (isAbortError(err) || controller.signal.aborted) {
+        if (outboxItemId) {
+          setPendingOutbox((prev) =>
+            updatePendingTurnActionStatus(prev, outboxItemId, { status: 'awaiting_user' }),
+          );
+        }
         return false;
       }
+      if (isTurnRetrySkippedError(err)) {
+        setPendingOutbox((prev) =>
+          enqueuePendingTurnAction(prev, {
+            id: outboxItemId,
+            sessionId: baseSession.sessionId,
+            userInput: cleanText,
+            mode,
+            rerollPrevious: rerollPrevious || undefined,
+            lastErrorCode: 'RETRY_WAIT_SKIPPED',
+            lastErrorMessage: 'ข้ามการรออัตโนมัติ — พร้อมส่งซ้ำทันที',
+            status: 'awaiting_user',
+          }),
+        );
+        clearAiError();
+        showToast('ข้ามการรออัตโนมัติและบันทึกคำสั่งเข้ากล่องค้างส่งแล้ว', 'info');
+        return false;
+      }
+      const errCode = err instanceof ApiError ? err.code : undefined;
+      const errMsg = err instanceof Error ? err.message : 'เกิดข้อผิดพลาดระหว่างสร้างเรื่องราว';
+      setPendingOutbox((prev) =>
+        enqueuePendingTurnAction(prev, {
+          id: outboxItemId,
+          sessionId: baseSession.sessionId,
+          userInput: cleanText,
+          mode,
+          rerollPrevious: rerollPrevious || undefined,
+          lastErrorCode: errCode,
+          lastErrorMessage: errMsg,
+          status: 'awaiting_user',
+        }),
+      );
       reportAiError(err, 'เกิดข้อผิดพลาดระหว่างสร้างเรื่องราว', async () => {
-        const ok = await executeTurn(baseSession, cleanText, mode, rerollPrevious);
+        const ok = await executeTurn(baseSession, cleanText, mode, rerollPrevious, outboxItemId);
         if (ok) setInputText('');
       });
       return false;
@@ -2244,6 +2516,9 @@ export default function App() {
       const freeMode = resolveNormalizedFreeMode(settings);
       const exec = await aiRequestManager.execute({
         mode: freeMode,
+        priority: 'story',
+        autoRetryShortCooldown: true,
+        maxAutoRetries: 1,
         signal: controller.signal,
         remoteCall: () => requestAiStorytellerGenesis(genesisInput, settings, controller.signal),
       });
@@ -2267,17 +2542,62 @@ export default function App() {
         },
         requestedHaremEnabled,
       );
-      const synthesizedWorld = normalizeWorldConfig({
+      const synthesizedWorldRaw: WorldConfig = {
         ...rawWorld,
         isStorytellerBlank: false,
         unboundCreativity: true,
+        toneTags:
+          genesisInput.genres.length > 0
+            ? [...genesisInput.genres]
+            : rawWorld.toneTags,
+        powerTags:
+          genesisInput.powerSystems.length > 0
+            ? [...genesisInput.powerSystems]
+            : rawWorld.powerTags,
+        powerSpecs:
+          genesisInput.powerSpecs && genesisInput.powerSpecs.length > 0
+            ? genesisInput.powerSpecs.map((s) => ({ ...s }))
+            : rawWorld.powerSpecs,
+        sovereignPreset: genesisInput.sovereignPreset || rawWorld.sovereignPreset,
+        genreCohesion:
+          rawWorld.genreCohesion ||
+          synthesizeGenreCohesion(
+            genesisInput.genres.length > 0
+              ? genesisInput.genres
+              : ['Isekai', 'Dark Fantasy', 'Fantasy', 'Medieval'],
+            genesisInput.powerSpecs?.length
+              ? genesisInput.powerSpecs
+              : genesisInput.powerSystems,
+            genesisInput.worldScale,
+          ),
+        protagonist: synchronizeCharacterIdentity(
+          {
+            ...rawWorld.protagonist,
+            name: genesisInput.protagonistName?.trim() || rawWorld.protagonist.name,
+            gender: genesisInput.protagonistGender || rawWorld.protagonist.gender || 'ชาย',
+            portraitUrl:
+              genesisInput.protagonistPortraitUrl &&
+              isPortraitCompatibleWithGender(
+                genesisInput.protagonistPortraitUrl,
+                genesisInput.protagonistGender || rawWorld.protagonist.gender || 'ชาย',
+              )
+                ? genesisInput.protagonistPortraitUrl
+                : rawWorld.protagonist.portraitUrl,
+          },
+          { genre: rawWorld.genre },
+        ),
+        companion: rawWorld.companion
+          ? synchronizeCharacterIdentity(rawWorld.companion, { genre: rawWorld.genre })
+          : null,
         isMature: effectiveAdult.enabled || Boolean(rawWorld.isMature),
         adultProfile: effectiveAdult.enabled
           ? effectiveAdult
           : normalizeAdultProfile(rawWorld.adultProfile, Boolean(rawWorld.isMature)),
         haremConfig: effectiveHaremConfig,
-      });
+      };
+      const synthesizedWorld = normalizeWorldConfig(synthesizedWorldRaw);
 
+      setPortraitImages({});
       const baseNewSession = createInitialSession(synthesizedWorld);
       const nextLoc = opening.location || synthesizedWorld.location || baseNewSession.location;
       const nextMood = opening.mood || baseNewSession.mood;
@@ -2391,11 +2711,42 @@ export default function App() {
       return;
     }
 
-    const ok = await executeTurn(session, text, inputMode);
-    if (!ok && !customAction) {
-      setInputText(baseText);
-      if (usedDice) setLastDiceCheck(usedDice);
+    await executeTurn(session, text, inputMode);
+  };
+
+  const handleResendOutboxAction = async (item: PendingTurnAction) => {
+    if (isGenerating || isGeneratingOpening || isGeneratingRecap) return;
+    if (aiRuntime.cooldownActive) {
+      try {
+        await resetAiCooldown();
+      } catch {
+        aiRequestManager.clearCooldown();
+      }
     }
+    setPendingOutbox((prev) =>
+      updatePendingTurnActionStatus(prev, item.id, { status: 'retrying' }),
+    );
+    await executeTurn(
+      session,
+      item.userInput,
+      item.mode,
+      item.rerollPrevious || '',
+      item.id,
+    );
+  };
+
+  const handleEditOutboxAction = (item: PendingTurnAction) => {
+    setInputMode(item.mode);
+    setInputText(item.userInput);
+    setPendingOutbox((prev) => removePendingTurnAction(prev, item.id));
+    clearAiError();
+    showToast('นำคำสั่งกลับเข้าช่องพิมพ์เพื่อแก้ไขแล้ว', 'info');
+  };
+
+  const handleDiscardOutboxAction = (item: PendingTurnAction) => {
+    setPendingOutbox((prev) => removePendingTurnAction(prev, item.id));
+    clearAiError();
+    showToast('ยกเลิกคำสั่งค้างส่งแล้ว', 'info');
   };
 
   const handleRewindToSnapshot = (snapshotId: string) => {
@@ -2465,6 +2816,7 @@ export default function App() {
       const freeMode = resolveNormalizedFreeMode(settings);
       const res = await aiRequestManager.execute({
         mode: freeMode,
+        priority: 'interactive',
         signal: controller.signal,
         remoteCall: () => requestAiEpisodeRecap(session, settings, controller.signal),
       });
@@ -2530,6 +2882,8 @@ export default function App() {
       const freeMode = resolveNormalizedFreeMode(settings);
       const res = await aiRequestManager.execute({
         mode: freeMode,
+        priority: 'interactive',
+        coalesceKey: `suggestions:${session.sessionId}:${session.turn}`,
         remoteCall: () => requestAiSuggestions(session, settings),
       });
       if (Array.isArray(res.data) && res.data.length > 0) {
@@ -2918,6 +3272,218 @@ export default function App() {
     showToast(res.ledgerEntry.title, kind === 'treaty' ? 'success' : 'info');
   };
 
+  const handleEstablishVenture = (input: {
+    name: string;
+    sector: BusinessSectorId;
+    locationName?: string;
+    useKingdomTreasury?: boolean;
+  }) => {
+    try {
+      const res = establishBusinessVenture(session, input);
+      soundEngine.playMilestone(settings.sfxEnabled);
+      const stamped = { ...res.nextSession, lastPlayedAt: new Date().toISOString() };
+      const busSynced = dispatchStoryBusEvents(stamped, res.events).session;
+      setSession(applyMilestoneAchievements(busSynced));
+      pushFloatingPopups([{ label: `กิจการใหม่!`, tone: 'positive' }]);
+      showToast(res.summary, 'success');
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'ไม่สามารถก่อตั้งกิจการได้', 'error');
+    }
+  };
+
+  const handleUpgradeVenture = (ventureId: string) => {
+    try {
+      const res = upgradeBusinessVenture(session, ventureId);
+      soundEngine.playItemUse(settings.sfxEnabled);
+      const stamped = { ...res.nextSession, lastPlayedAt: new Date().toISOString() };
+      const busSynced = dispatchStoryBusEvents(stamped, res.events).session;
+      setSession(applyMilestoneAchievements(busSynced));
+      showToast(res.summary, 'success');
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'ไม่สามารถขยายกิจการได้', 'error');
+    }
+  };
+
+  const handleProposeMarriage = (input: {
+    partnerName: string;
+    partnerCastId?: string;
+    partnerGender?: GenderOption;
+    houseOrFactionName: string;
+    factionId?: string;
+    allianceTerms: string;
+    dowryOrTribute?: number;
+  }) => {
+    try {
+      const res = proposePoliticalMarriage(session, input);
+      soundEngine.playMilestone(settings.sfxEnabled);
+      const stamped = { ...res.nextSession, lastPlayedAt: new Date().toISOString() };
+      const busSynced = dispatchStoryBusEvents(stamped, res.events).session;
+      setSession(applyMilestoneAchievements(busSynced));
+      showToast(res.summary, 'success');
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'ไม่สามารถยื่นข้อเสนอวิวาห์ได้', 'error');
+    }
+  };
+
+  const handleFinalizeMarriage = (marriageId: string) => {
+    try {
+      const res = finalizePoliticalMarriage(session, marriageId);
+      soundEngine.playLevelUp(settings.sfxEnabled);
+      const stamped = { ...res.nextSession, lastPlayedAt: new Date().toISOString() };
+      const busSynced = dispatchStoryBusEvents(stamped, res.events).session;
+      setSession(applyMilestoneAchievements(busSynced));
+      pushFloatingPopups([{ label: `พันธมิตรวิวาห์!`, tone: 'level' }]);
+      showToast(res.summary, 'success');
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'ไม่สามารถประกอบพิธีวิวาห์ได้', 'error');
+    }
+  };
+
+  const handleQuickProposeMarriage = (castId: string) => {
+    const target = session.cast.find((c) => c.id === castId);
+    if (!target) return;
+    handleProposeMarriage({
+      partnerName: target.name,
+      partnerCastId: target.id,
+      partnerGender: target.gender,
+      houseOrFactionName:
+        target.clanAffiliation ||
+        session.politics?.factions.find((f) => f.id === target.affiliationFactionId)?.name ||
+        `ตระกูลของ ${target.name}`,
+      factionId: target.affiliationFactionId,
+      allianceTerms: `สัญญาวิวาห์พันธมิตรกับ ${target.name} เพื่อเสริมอำนาจในแคว้น`,
+      dowryOrTribute: 300,
+    });
+  };
+
+  const handleEnactDecree = (
+    decreeIdOrCustom: string | { title: string; summary: string; cost?: number },
+  ) => {
+    try {
+      const res = enactSovereignDecree(session, decreeIdOrCustom);
+      soundEngine.playMilestone(settings.sfxEnabled);
+      const stamped = { ...res.nextSession, lastPlayedAt: new Date().toISOString() };
+      const busSynced = dispatchStoryBusEvents(stamped, res.events).session;
+      setSession(applyMilestoneAchievements(busSynced));
+      showToast(res.summary, 'success');
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'ไม่สามารถประกาศกฤษฎีกาได้', 'error');
+    }
+  };
+
+  const handleDevelopKingdom = (districtType: KingdomDistrictType) => {
+    try {
+      const res = developKingdomDomain(session, districtType);
+      soundEngine.playMilestone(settings.sfxEnabled);
+      const stamped = { ...res.nextSession, lastPlayedAt: new Date().toISOString() };
+      const busSynced = dispatchStoryBusEvents(stamped, res.events).session;
+      setSession(applyMilestoneAchievements(busSynced));
+      pushFloatingPopups([{ label: `พัฒนาเขตแคว้น!`, tone: 'positive' }]);
+      showToast(res.summary, 'success');
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'ไม่สามารถพัฒนาเขตได้', 'error');
+    }
+  };
+
+  const handlePromoteRole = (nextTier: AuthorityTier, nextRoleTitle: string) => {
+    const cleanTitle = nextRoleTitle.trim();
+    if (!cleanTitle) return;
+    soundEngine.playLevelUp(settings.sfxEnabled);
+    setSession((prev) => {
+      const baseTree = prev.familyTree || buildInitialFamilyTree(prev.world, prev.cast, prev.turn);
+      const proNode = baseTree.nodes.find((n) => n.isProtagonist || n.id === 'fam-protagonist');
+      const nextTree = proNode
+        ? updateFamilyNode(baseTree, proNode.id, { roleTitle: cleanTitle })
+        : baseTree;
+      const nextKingdom = prev.kingdom
+        ? {
+            ...prev.kingdom,
+            sovereignRank:
+              nextTier === 'sovereign_ruler' ? cleanTitle : prev.kingdom.sovereignRank,
+          }
+        : prev.kingdom;
+      return {
+        ...prev,
+        lastPlayedAt: new Date().toISOString(),
+        world: {
+          ...prev.world,
+          protagonist: {
+            ...prev.world.protagonist,
+            role: cleanTitle,
+          },
+        },
+        kingdom: nextKingdom,
+        familyTree: nextTree,
+        memories: [
+          ...(prev.memories || []),
+          `${prev.world.protagonist.name} เลื่อนระดับบทบาทสู่ "${cleanTitle}"`,
+        ],
+      };
+    });
+    pushFloatingPopups([{ label: `เลื่อนขั้น: ${cleanTitle}`, tone: 'level' }]);
+    showToast(`เลื่อนระดับบทบาทเป็น "${cleanTitle}" เรียบร้อยแล้ว`, 'success');
+  };
+
+  const handleUpdateProtagonistIdentity = (patch: {
+    name?: string;
+    gender?: GenderOption;
+    role?: string;
+    appearance?: string;
+    portraitUrl?: string;
+  }) => {
+    const currentPro = session.world.protagonist;
+    const mergedRaw = {
+      ...currentPro,
+      name: patch.name ?? currentPro.name,
+      gender: patch.gender ?? currentPro.gender,
+      role: patch.role ?? currentPro.role,
+      appearance: patch.appearance ?? currentPro.appearance,
+      portraitUrl: patch.portraitUrl ?? currentPro.portraitUrl,
+    };
+    const syncedPro = synchronizeCharacterIdentity(mergedRaw, {
+      genre: session.world.genre,
+      excludeUrls: collectUsedPortraitUrls(session, { ignoreProtagonist: true }),
+      forcePortraitRefresh:
+        !patch.portraitUrl && Boolean(patch.gender && patch.gender !== currentPro.gender),
+    });
+
+    if (patch.portraitUrl || (patch.gender && patch.gender !== currentPro.gender)) {
+      setPortraitImages((prev) => {
+        if (!prev.protagonist) return prev;
+        if (patch.portraitUrl || !isPortraitCompatibleWithGender(prev.protagonist, syncedPro.gender)) {
+          const next = { ...prev };
+          delete next.protagonist;
+          return next;
+        }
+        return prev;
+      });
+    }
+
+    setSession((prev) => {
+      const baseTree = prev.familyTree || buildInitialFamilyTree(prev.world, prev.cast, prev.turn);
+      const proNode = baseTree.nodes.find((n) => n.isProtagonist || n.id === 'fam-protagonist');
+      const nextTree = proNode
+        ? updateFamilyNode(baseTree, proNode.id, {
+            name: syncedPro.name,
+            gender: syncedPro.gender,
+            roleTitle: syncedPro.role,
+            portraitUrl: syncedPro.portraitUrl,
+          })
+        : baseTree;
+      return {
+        ...prev,
+        lastPlayedAt: new Date().toISOString(),
+        world: {
+          ...prev.world,
+          protagonist: syncedPro,
+        },
+        familyTree: nextTree,
+      };
+    });
+    soundEngine.playItemUse(settings.sfxEnabled);
+    showToast(`ซิงค์ตัวตนและ Portrait ของ ${syncedPro.name} (${syncedPro.gender}) แล้ว`, 'success');
+  };
+
   // --- Overhaul Cross-System Handlers ---
   const handleCraftRecipe = (recipeId: string) => {
     const res = craftRecipe(session, recipeId);
@@ -2984,22 +3550,15 @@ export default function App() {
     setSession((prev) => toggleTacticalSkillSelection(prev, skillId));
   };
 
-  const handleSpawnTacticalEnemy = () => {
-    const nextEnemy = generateWorldEnemy(session);
-    setSession((prev) => ({
-      ...prev,
-      tacticalState: {
-        active: true,
-        round: 1,
-        selectedSkillIds:
-          prev.tacticalState?.selectedSkillIds || prev.rpg.skills.slice(0, 2).map((s) => s.id),
-        enemy: nextEnemy,
-        totalDamageDealt: prev.tacticalState?.totalDamageDealt || 0,
-        victoriesCount: prev.tacticalState?.victoriesCount || 0,
-        lastClashSummary: `ปรากฏตัว: ${nextEnemy.name}`,
-      },
-    }));
-    showToast(`พบคู่ต่อสู้ใหม่: ${nextEnemy.name}`, 'info');
+  const handleFleeTacticalCombat = () => {
+    const res = fleeTacticalCombat(session);
+    if (!res.ok) {
+      showToast(res.message, 'error');
+      return;
+    }
+    soundEngine.playItemUse(settings.sfxEnabled);
+    setSession({ ...res.session, lastPlayedAt: new Date().toISOString() });
+    showToast(res.message, 'info');
   };
 
   const handleExecuteTacticalClash = (
@@ -3218,27 +3777,15 @@ export default function App() {
     const syncedSceneKey = targetNode
       ? inferSceneKeyForLocation(targetNode.name, targetNode.type, res.session.world, targetNode.sceneKey)
       : res.session.sceneKey;
-    const busSession = dispatchStoryBusEvents(
-      {
-        ...res.session,
-        location: encounter.targetNodeName,
-        sceneKey: syncedSceneKey,
-        tacticalState: res.launchTactical
-          ? {
-              ...(res.session.tacticalState || {
-                active: true,
-                round: 1,
-                selectedSkillIds: res.session.rpg.skills.slice(0, 2).map((s) => s.id),
-                totalDamageDealt: 0,
-                victoriesCount: 0,
-              }),
-              active: true,
-              enemy: generateWorldEnemy(res.session),
-            }
-          : res.session.tacticalState,
-      },
-      events,
-    ).session;
+    const baseAfterTravel: SessionState = {
+      ...res.session,
+      location: encounter.targetNodeName,
+      sceneKey: syncedSceneKey,
+    };
+    const tacticalSynced = res.launchTactical
+      ? startTacticalEncounter(baseAfterTravel, 'travel_ambush')
+      : baseAfterTravel;
+    const busSession = dispatchStoryBusEvents(tacticalSynced, events).session;
     setSession(applyMilestoneAchievements(busSession));
     setStoryTab('stage');
     showToast(res.message, res.launchTactical ? 'info' : 'success');
@@ -3355,6 +3902,10 @@ export default function App() {
 
     try {
       const freeMode = resolveNormalizedFreeMode(settings);
+      const excludeUrls = collectUsedPortraitUrls(
+        session,
+        charKey === 'protagonist' ? { ignoreProtagonist: true } : { ignoreCastId: charKey },
+      );
       const curatedPortrait = () =>
         resolveCharacterAnimePortrait({
           name: target.name,
@@ -3364,9 +3915,12 @@ export default function App() {
           mood: target.mood,
           genre: session.world.genre,
           variantOffset: nextVariant,
+          excludeUrls,
         });
       const res = await aiRequestManager.execute({
         mode: freeMode,
+        priority: 'interactive',
+        coalesceKey: `portrait:manual:${session.sessionId}:${charKey}`,
         remoteCall: () =>
           requestAiPortrait(
             { ...target, genre: session.world.genre, matureMode: Boolean(session.matureMode) },
@@ -3377,6 +3931,16 @@ export default function App() {
       const resolvedImageUrl = res.data || curatedPortrait();
 
       setPortraitImages((prev) => ({ ...prev, [charKey]: resolvedImageUrl }));
+      if (charKey !== 'protagonist') {
+        setSession((prev) => ({
+          ...prev,
+          cast: prev.cast.map((c) =>
+            c.id === charKey
+              ? { ...c, portraitUrl: resolvedImageUrl, pendingAiPortrait: false }
+              : c,
+          ),
+        }));
+      }
       clearAiError();
       soundEngine.playItemUse(settings.sfxEnabled);
       showToast(
@@ -3406,6 +3970,8 @@ export default function App() {
       const freeMode = resolveNormalizedFreeMode(settings);
       const res = await aiRequestManager.execute({
         mode: freeMode,
+        priority: 'interactive',
+        coalesceKey: `scene-cg:${session.sessionId}:${session.turn}`,
         remoteCall: () =>
           requestAiSceneCg(
             {
@@ -3715,6 +4281,7 @@ export default function App() {
       const freeMode = resolveNormalizedFreeMode(settings);
       const res = await aiRequestManager.execute({
         mode: freeMode,
+        priority: 'interactive',
         remoteCall: () => requestAiMapScout(session, fromNode, settings),
       });
       const scouted = res.data;
@@ -3970,6 +4537,7 @@ export default function App() {
       const freeMode = resolveNormalizedFreeMode(settings);
       const res = await aiRequestManager.execute({
         mode: freeMode,
+        priority: 'interactive',
         remoteCall: () => requestAiMemorySummary(session, settings),
       });
       const anchor: MemoryAnchor = {
@@ -4061,6 +4629,7 @@ export default function App() {
       const worldTime = formatWorldClockThai(clock);
       const res = await aiRequestManager.execute({
         mode: freeMode,
+        priority: 'interactive',
         remoteCall: async () => {
           const remote = await requestAiCharacterChat({
             worldTitle: session.world.title,
@@ -4245,11 +4814,21 @@ export default function App() {
     const linkedMember = input.linkedCastId
       ? session.cast.find((c) => c.id === input.linkedCastId)
       : undefined;
+    const uniqueFamPortrait = linkedMember?.portraitUrl
+      ? linkedMember.portraitUrl
+      : resolveUniqueCharacterPortrait({
+          name: input.name,
+          gender: input.gender,
+          role: input.roleTitle,
+          genre: session.world.genre,
+          excludeUrls: collectUsedPortraitUrls(session),
+          seed: String(session.turn),
+        }).url;
     const updatedTree = addFamilyMember(
       baseTree,
       {
         ...input,
-        portraitUrl: linkedMember?.portraitUrl,
+        portraitUrl: uniqueFamPortrait,
         traits: (linkedMember?.personalityTraits || []).slice(0, 3),
         bondStrength: linkedMember?.affinity ?? 65,
       },
@@ -4553,24 +5132,28 @@ export default function App() {
                   <span className="text-[11px] font-mono text-emerald-300">· Open-End</span>
                   <span
                     data-testid="ai-engine-mode-badge"
-                    className={`rounded-md border px-1.5 py-0.5 text-[10px] font-mono ${
-                      aiRuntime.cooldownActive
+                    className={`rounded-md border px-1.5 py-0.5 text-[10px] font-mono tabular-nums ${
+                      aiRuntime.autoRetrying
                         ? 'border-amber-400/35 bg-amber-500/10 text-amber-200'
-                        : aiServerConfigured === false
-                          ? 'border-rose-400/35 bg-rose-500/10 text-rose-200'
-                          : 'border-emerald-400/35 bg-emerald-500/10 text-emerald-200'
+                        : aiRuntime.cooldownActive
+                          ? 'border-amber-400/35 bg-amber-500/10 text-amber-200'
+                          : aiServerConfigured === false
+                            ? 'border-rose-400/35 bg-rose-500/10 text-rose-200'
+                            : 'border-emerald-400/35 bg-emerald-500/10 text-emerald-200'
                     }`}
                   >
-                    {aiRuntime.cooldownActive
-                      ? `AI Cooldown (${Math.ceil(aiRuntime.cooldownRemainingMs / 1000)}s)`
-                      : aiServerConfigured === false
-                        ? 'รอตั้งค่า Free AI Key (Secrets)'
-                        : `${getFreeModelSpec(settings.geminiModel).shortLabel}${
-                            resolveNormalizedFreeMode(settings) === 'auto' &&
-                            aiRuntime.configuredProviders.length > 1
-                              ? ` · +${aiRuntime.configuredProviders.length - 1} ค่ายสำรอง`
-                              : ''
-                          }`}
+                    {aiRuntime.autoRetrying
+                      ? `กำลังรอส่งซ้ำ${aiRuntime.autoRetryMaxAttempts > 0 ? ` ${aiRuntime.autoRetryAttempt}/${aiRuntime.autoRetryMaxAttempts}` : ''} (${Math.ceil(aiRuntime.autoRetryRemainingMs / 1000)}s)`
+                      : aiRuntime.cooldownActive
+                        ? `AI Cooldown (${Math.ceil(aiRuntime.cooldownRemainingMs / 1000)}s)`
+                        : aiServerConfigured === false
+                          ? 'รอตั้งค่า Free AI Key (Secrets)'
+                          : `${getFreeModelSpec(settings.geminiModel).shortLabel}${
+                              resolveNormalizedFreeMode(settings) === 'auto' &&
+                              aiRuntime.configuredProviders.length > 1
+                                ? ` · +${aiRuntime.configuredProviders.length - 1} ค่ายสำรอง`
+                                : ''
+                            }`}
                   </span>
                   {session.matureMode && (
                     <span className="text-[11px] font-mono font-semibold text-rose-400">
@@ -5162,17 +5745,19 @@ export default function App() {
               </>
             )}
 
-                {!session.storytellerPendingSetup && (
-                  <TacticalCombatTray
-                    session={session}
-                    isBusy={isBusy}
-                    onToggleSkill={handleToggleTacticalSkill}
-                    onExecuteClash={handleExecuteTacticalClash}
-                    onSpawnEnemy={handleSpawnTacticalEnemy}
-                    onChangePartyRole={handleChangePartyRole}
-                    onInjectNarrative={(summary) => handleSendAction(`*ผลปะทะยุทธวิธี: ${summary}*`)}
-                  />
-                )}
+                {!session.storytellerPendingSetup &&
+                  session.tacticalState?.active &&
+                  session.tacticalState?.enemy && (
+                    <TacticalCombatTray
+                      session={session}
+                      isBusy={isBusy}
+                      onToggleSkill={handleToggleTacticalSkill}
+                      onExecuteClash={handleExecuteTacticalClash}
+                      onFlee={handleFleeTacticalCombat}
+                      onChangePartyRole={handleChangePartyRole}
+                      onInjectNarrative={(summary) => handleSendAction(`*ผลปะทะยุทธวิธี: ${summary}*`)}
+                    />
+                  )}
 
                 {/* Suggested Actions + Dice Check + Composer (Stage Only) */}
                 <section className="md:sticky md:bottom-0 z-20 bg-[var(--nl-bg)]/95 backdrop-blur-md pt-3 pb-2 border-t border-[var(--nl-border)] space-y-3">
@@ -5182,6 +5767,7 @@ export default function App() {
                       sfwFiltered={settings.contentFilter === 'sfw'}
                       disabled={isBusy}
                       onChange={handleStorytellerDraftChange}
+                      onApplyTemplatePrompt={(text) => setInputText(text)}
                     />
                   )}
 
@@ -5278,7 +5864,27 @@ export default function App() {
                     </div>
                   )}
 
-                  {aiErrorBanner && (
+                  <StageAiStatusAndOutbox
+                    aiRuntime={aiRuntime}
+                    aiServerConfigured={aiServerConfigured}
+                    pendingActions={sessionOutbox}
+                    isBusy={isBusy}
+                    isRecovering={isRecoveringAi}
+                    onRecoverNow={() => void handleRecoverAiNow(true)}
+                    onSkipAutoRetry={handleSkipAutoRetryToOutbox}
+                    onOpenSettings={() => setActiveTab('settings')}
+                    onResendPending={(item) => void handleResendOutboxAction(item)}
+                    onEditPending={handleEditOutboxAction}
+                    onDiscardPending={handleDiscardOutboxAction}
+                  />
+
+                  {aiErrorBanner &&
+                    (sessionOutbox.length === 0 ||
+                      aiErrorBanner.code === 'FREE_TIER_UNAVAILABLE' ||
+                      aiErrorBanner.code === 'MISSING_API_KEY' ||
+                      aiErrorBanner.code === 'PERMISSION_DENIED' ||
+                      aiErrorBanner.code === 'INVALID_KEY' ||
+                      aiErrorBanner.code === 'MISSING_OR_INVALID_KEY_SCOPE') && (
                     <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 px-3.5 py-2.5 rounded-xl bg-rose-500/12 border border-rose-400/35 text-xs">
                       <div className="flex items-start gap-2 text-rose-100">
                         <AlertTriangle className="w-4 h-4 text-rose-400 shrink-0 mt-0.5" />
@@ -5370,7 +5976,7 @@ export default function App() {
                     })}
                   </div>
 
-                  {isBusy && (
+                  {isBusy && !aiRuntime.autoRetrying && (
                     <div className="flex items-center justify-between gap-2 px-3.5 py-1.5 rounded-xl bg-[var(--nl-surface)] border border-white/12 text-xs">
                       <span className="font-mono tabular-nums text-[var(--nl-secondary)]">
                         {streamStatusLabel || 'กำลังประมวลผลคำสั่ง AI...'} · {elapsedSeconds}s
@@ -5500,6 +6106,7 @@ export default function App() {
                 onUnequipGear={handleUnequipGear}
                 onCraftRecipe={handleCraftRecipe}
                 onChangePartyRole={handleChangePartyRole}
+                onUpdateProtagonistIdentity={handleUpdateProtagonistIdentity}
               />
             )}
 
@@ -5587,6 +6194,7 @@ export default function App() {
                 onRemoveFamilyEdge={handleRemoveFamilyEdge}
                 onRenameClan={handleRenameClan}
                 onResolveNpcDrama={handleResolveNpcDrama}
+                onQuickProposeMarriage={handleQuickProposeMarriage}
               />
             )}
 
@@ -5876,6 +6484,17 @@ export default function App() {
                 onBuyBag={handleBuyBag}
                 onTriggerPoliticalIncident={handleTriggerPoliticalIncident}
                 onUpgradeFacility={handleUpgradeFacility}
+                onEstablishVenture={handleEstablishVenture}
+                onUpgradeVenture={handleUpgradeVenture}
+                onProposeMarriage={handleProposeMarriage}
+                onFinalizeMarriage={handleFinalizeMarriage}
+                onEnactDecree={handleEnactDecree}
+                onDevelopKingdom={handleDevelopKingdom}
+                onPromoteRole={handlePromoteRole}
+                onSendActionToStage={(actionText) => {
+                  setStoryTab('stage');
+                  void handleSendAction(actionText);
+                }}
               />
             )}
 
@@ -5919,21 +6538,7 @@ export default function App() {
             aiServerConfigured={aiServerConfigured}
             aiRuntime={aiRuntime}
             onRefreshAiStatus={() => {
-              resetAiCooldown()
-                .then((health) => {
-                  setAiServerConfigured(health.aiConfigured);
-                  clearAiError();
-                  showToast(
-                    health.aiConfigured
-                      ? 'รีเฟรชสถานะและล้าง Cooldown AI เรียบร้อย'
-                      : 'รีเฟรชสถานะแล้ว (ยังไม่พบ API Key บนเซิร์ฟเวอร์)',
-                    'info',
-                  );
-                })
-                .catch(() => {
-                  aiRequestManager.clearCooldown();
-                  showToast('ล้างสถานะ Cooldown ฝั่งเครื่องแล้ว', 'info');
-                });
+              void handleRecoverAiNow(false);
             }}
             onQuickManaAction={handleQuickManaAction}
             onUpdateAdultProfile={handleUpdateAdultProfile}

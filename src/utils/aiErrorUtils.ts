@@ -4,6 +4,7 @@ export interface ApiErrorPayload {
   code: string;
   detail?: string;
   retryAfterMs?: number;
+  cooldownUntil?: number;
 }
 
 function tryExtractNestedErrorFields(
@@ -147,16 +148,93 @@ export function isGeminiFallbackEligibleError(err: unknown, signal?: AbortSignal
   return /EMPTY_OR_INVALID_STREAM_OUTPUT/i.test(msg);
 }
 
+const MIN_RETRY_AFTER_MS = 4_000;
+const MAX_RETRY_AFTER_MS = 180_000;
+
+export function clampRetryAfterMs(ms: number): number {
+  if (!Number.isFinite(ms) || ms <= 0) return MIN_RETRY_AFTER_MS;
+  return Math.max(MIN_RETRY_AFTER_MS, Math.min(MAX_RETRY_AFTER_MS, Math.round(ms)));
+}
+
+export function parseRetryAfterHeaderValue(headerVal: string | null | undefined, now = Date.now()): number | undefined {
+  if (!headerVal) return undefined;
+  const trimmed = headerVal.trim();
+  if (!trimmed) return undefined;
+  const seconds = Number(trimmed);
+  if (Number.isFinite(seconds) && seconds > 0) {
+    return clampRetryAfterMs(seconds * 1000);
+  }
+  const dateMs = Date.parse(trimmed);
+  if (Number.isFinite(dateMs) && dateMs > now) {
+    return clampRetryAfterMs(dateMs - now);
+  }
+  return undefined;
+}
+
+export function parseRetryAfterMs(err: unknown): number | undefined {
+  if (err && typeof err === 'object') {
+    const rec = err as { retryAfterMs?: unknown };
+    if (typeof rec.retryAfterMs === 'number' && Number.isFinite(rec.retryAfterMs) && rec.retryAfterMs > 0) {
+      return clampRetryAfterMs(rec.retryAfterMs);
+    }
+  }
+  const msg = err instanceof Error ? err.message : String(err || '');
+  if (!msg) return undefined;
+
+  // Match JSON fields like "retryDelay":"12s" or "retryAfterMs":15000 or "retry_after":8
+  const retryDelayMatch = msg.match(/"retryDelay"\s*:\s*"(\d+(?:\.\d+)?)s"/i);
+  if (retryDelayMatch) {
+    return clampRetryAfterMs(Number(retryDelayMatch[1]) * 1000);
+  }
+  const retryAfterMsMatch = msg.match(/"retryAfterMs"\s*:\s*(\d+)/i);
+  if (retryAfterMsMatch) {
+    return clampRetryAfterMs(Number(retryAfterMsMatch[1]));
+  }
+  const retryAfterHeaderMatch = msg.match(/\bRetry-After\s*[:=]\s*(\d+(?:\.\d+)?)\s*(ms|s)?/i);
+  if (retryAfterHeaderMatch) {
+    const val = Number(retryAfterHeaderMatch[1]);
+    const unit = (retryAfterHeaderMatch[2] || 's').toLowerCase();
+    return clampRetryAfterMs(unit === 'ms' ? val : val * 1000);
+  }
+  // Match natural phrases like "Please retry in 14.5s" or "try again in 8 seconds"
+  const phraseMatch = msg.match(/(?:retry|try again)\s+in\s+(\d+(?:\.\d+)?)\s*(ms|s|sec|seconds|m|min|minutes)?/i);
+  if (phraseMatch) {
+    const val = Number(phraseMatch[1]);
+    const unit = (phraseMatch[2] || 's').toLowerCase();
+    if (unit === 'ms') return clampRetryAfterMs(val);
+    if (unit === 'm' || unit === 'min' || unit === 'minutes') return clampRetryAfterMs(val * 60_000);
+    return clampRetryAfterMs(val * 1000);
+  }
+  return undefined;
+}
+
+export function attachRetryAfterHint(err: unknown, retryAfterMs?: number): Error {
+  const errorObj = err instanceof Error ? err : new Error(String(err || 'Unknown error'));
+  if (typeof retryAfterMs === 'number' && Number.isFinite(retryAfterMs) && retryAfterMs > 0) {
+    (errorObj as Error & { retryAfterMs?: number }).retryAfterMs = clampRetryAfterMs(retryAfterMs);
+  }
+  return errorObj;
+}
+
 export function computeRetryDelayMs(attempt: number, baseMs = 900, jitterMs = 250): number {
   const exp = baseMs * Math.pow(2, Math.max(0, attempt));
   const jitter = Math.floor(Math.random() * Math.max(0, jitterMs));
   return Math.min(4500, exp + jitter);
 }
 
-export function resolveApiErrorPayload(err: unknown): ApiErrorPayload {
+export function resolveApiErrorPayload(
+  err: unknown,
+  options?: { retryAfterMs?: number; cooldownUntil?: number; now?: number },
+): ApiErrorPayload {
+  const now = options?.now ?? Date.now();
   const rawMsg = err instanceof Error ? err.message : String(err || 'Unknown server error');
   const safeMsg = redactApiKeys(rawMsg);
   const summary = formatAiErrorSummary(err, 220);
+  const parsedHintMs = parseRetryAfterMs(err);
+  const explicitMs =
+    typeof options?.retryAfterMs === 'number' && options.retryAfterMs > 0
+      ? clampRetryAfterMs(options.retryAfterMs)
+      : undefined;
 
   if (safeMsg === 'NO_CONFIGURED_AI_PROVIDERS' || safeMsg === 'MISSING_GEMINI_API_KEY') {
     return {
@@ -166,12 +244,14 @@ export function resolveApiErrorPayload(err: unknown): ApiErrorPayload {
     };
   }
   if (safeMsg === 'ALL_PROVIDERS_COOLDOWN' || safeMsg === 'GEMINI_QUOTA_COOLDOWN_ACTIVE') {
+    const retryMs = explicitMs ?? parsedHintMs ?? 60_000;
     return {
       status: 429,
       error:
-        'โมเดล Free Tier ที่ตั้งค่าไว้อยู่ในช่วง Cooldown ชั่วคราว กรุณารอสักครู่หรือกด "รีเฟรช / ล้าง Cooldown" แล้วลองใหม่',
+        'โมเดล Free Tier ที่ตั้งค่าไว้อยู่ในช่วง Cooldown ชั่วคราว ระบบจะหน่วงจังหวะรอให้อัตโนมัติหรือกดกู้คืนทันทีได้',
       code: 'RATE_LIMITED',
-      retryAfterMs: 60_000,
+      retryAfterMs: retryMs,
+      cooldownUntil: options?.cooldownUntil ?? now + retryMs,
     };
   }
   if (/free tier is not available|GEMINI_FREE_TIER_UNAVAILABLE/i.test(safeMsg)) {
@@ -200,13 +280,15 @@ export function resolveApiErrorPayload(err: unknown): ApiErrorPayload {
     };
   }
   if (isQuotaExhaustedError(err)) {
+    const retryMs = explicitMs ?? parsedHintMs ?? 60_000;
     return {
       status: 429,
       error:
-        'โควตา Free Tier เต็มชั่วคราว กรุณารอสักครู่หรือเลือกโหมดอัตโนมัติใน Settings แล้วลองใหม่',
+        'โควตา Free Tier เต็มชั่วคราว ระบบจะจัดคิวรอและลองใหม่อัตโนมัติ หรือกดกู้คืนทันทีได้',
       code: 'RATE_LIMITED',
       detail: summary,
-      retryAfterMs: 90_000,
+      retryAfterMs: retryMs,
+      cooldownUntil: options?.cooldownUntil ?? now + retryMs,
     };
   }
   if (isTimeoutError(err)) {

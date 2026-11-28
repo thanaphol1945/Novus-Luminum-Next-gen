@@ -221,7 +221,8 @@ test('createInitialSession & normalizeSession preserve Storyteller Fantasy, star
   const storytellerSess = createInitialSession(STORYTELLER_FANTASY_WORLD);
   assert.equal(storytellerSess.storytellerPendingSetup, true);
   assert.equal(storytellerSess.world.isStorytellerBlank, true);
-  assert.equal(storytellerSess.world.worldScale, 'multiverse');
+  assert.equal(storytellerSess.world.worldScale, 'kingdom');
+  assert.ok((storytellerSess.world.powerSpecs?.length || 0) >= 1);
 
   const normalizedStoryteller = normalizeSession({
     ...storytellerSess,
@@ -242,4 +243,29 @@ test('createInitialSession & normalizeSession preserve Storyteller Fantasy, star
   assert.equal(normalizedStoryteller.adultProfile?.intensity, 'extreme');
   assert.ok((PRESET_WORLDS[0].startingLocationPool?.length || 0) >= 3);
   assert.ok((PRESET_WORLDS[0].openingHookPool?.length || 0) >= 3);
+});
+
+test('normalizeSession initializes Sovereign defaults for legacy saves and fixes gender-portrait mismatches', async () => {
+  const { getPortraitCatalogGender } = await import('./voiceTone');
+  const legacySession = {
+    ...createInitialSession(PRESET_WORLDS[0]),
+    kingdom: undefined,
+    ventures: undefined,
+    marriages: undefined,
+  };
+  legacySession.world = {
+    ...legacySession.world,
+    protagonist: {
+      ...legacySession.world.protagonist,
+      gender: 'หญิง',
+      portraitUrl: '/src/assets/images/anime_portrait_lucas_1795766046102.jpg',
+    },
+  };
+
+  const normalized = normalizeSession(legacySession);
+  assert.ok(normalized.kingdom, 'Legacy saves initialize kingdom state cleanly');
+  assert.ok(Array.isArray(normalized.ventures));
+  assert.ok(Array.isArray(normalized.marriages));
+  assert.equal(normalized.world.protagonist.gender, 'หญิง');
+  assert.equal(getPortraitCatalogGender(normalized.world.protagonist.portraitUrl), 'หญิง');
 });

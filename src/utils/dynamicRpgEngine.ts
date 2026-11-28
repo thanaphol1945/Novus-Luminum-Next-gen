@@ -21,7 +21,11 @@ import type {
   WorldConfig,
 } from '../types';
 import { buildInitialEconomy, recalculateEconomyNetWorth } from './simulationEngine';
-import { inferDefaultVoiceTone, normalizeVoiceToneId, resolveCharacterAnimePortrait } from './voiceTone';
+import {
+  inferDefaultVoiceTone,
+  normalizeVoiceToneId,
+  resolveUniqueCharacterPortrait,
+} from './voiceTone';
 
 export const DEFAULT_INVENTORY_SLOTS = 6;
 
@@ -507,6 +511,7 @@ export function generateNpcFullProfile(input: {
   initialEmotion?: EmotionKey;
   initialKnownFields?: NpcKnowledgeField[];
   isNewlyEncountered?: boolean;
+  excludeUrls?: Iterable<string>;
 }): CastMember {
   const fallbackStats = buildNpcFallbackStats(input.role, input.raceName);
   const stats: RpgStats = {
@@ -560,7 +565,7 @@ export function generateNpcFullProfile(input: {
         gender: input.gender,
       });
 
-  const portraitUrl = resolveCharacterAnimePortrait({
+  const portraitRes = resolveUniqueCharacterPortrait({
     name: input.name,
     gender: input.gender,
     role: input.role,
@@ -568,7 +573,10 @@ export function generateNpcFullProfile(input: {
     mood: input.mood,
     genre: input.genre,
     explicitUrl: input.portraitUrl,
+    excludeUrls: input.excludeUrls,
+    seed: input.id || input.name,
   });
+  const portraitUrl = portraitRes.url;
 
   const baseKnownFields: NpcKnowledgeField[] =
     Array.isArray(input.initialKnownFields) && input.initialKnownFields.length > 0
@@ -605,6 +613,8 @@ export function generateNpcFullProfile(input: {
     secret,
     voiceTone,
     portraitUrl,
+    ...(portraitRes.exhaustedCatalog ? { pendingAiPortrait: true } : {}),
+    portraitSeed: `${input.name}-${input.role}`.slice(0, 64),
     stats,
     skills,
     personalityTraits: traits,

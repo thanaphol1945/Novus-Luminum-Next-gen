@@ -4,6 +4,7 @@ import type {
   AppSettings,
   CastMember,
   CharacterChatMessage,
+  CustomPowerSpec,
   DynamicOpeningResult,
   EmotionKey,
   EpisodeSummary,
@@ -12,6 +13,7 @@ import type {
   MapNode,
   SceneVisualKey,
   SessionState,
+  SovereignStartingPreset,
   StorytellerGenesisInput,
   SuggestedActionInput,
   SuggestedActionItem,
@@ -23,11 +25,17 @@ import type {
 import { detectEmotionFromText } from '../utils/storyEngine';
 import { resolveDungeonMindCheck } from '../utils/gameSystems';
 import { normalizeSuggestedActions } from '../utils/simulationEngine';
+import { normalizeGenderOption } from '../utils/voiceTone';
+import { parseRetryAfterHeaderValue } from '../utils/aiErrorUtils';
 import { compactSessionWithRelevance } from './ai/promptCompactor';
 import {
   aiRequestManager,
   type ServerHealthInfo,
 } from './ai/requestManager';
+import {
+  computeTurnBackoffDecision,
+  TURN_STREAM_MAX_RETRIES,
+} from './ai/turnBackoff';
 
 export { aiRequestManager };
 
@@ -36,6 +44,7 @@ export class ApiError extends Error {
   code?: string;
   detail?: string;
   retryAfterMs?: number;
+  cooldownUntil?: number;
 
   constructor(
     message: string,
@@ -43,6 +52,7 @@ export class ApiError extends Error {
     code?: string,
     detail?: string,
     retryAfterMs?: number,
+    cooldownUntil?: number,
   ) {
     super(message);
     this.name = 'ApiError';
@@ -50,6 +60,7 @@ export class ApiError extends Error {
     this.code = code;
     this.detail = detail;
     this.retryAfterMs = retryAfterMs;
+    this.cooldownUntil = cooldownUntil;
   }
 }
 
@@ -85,13 +96,13 @@ function createLinkedController(timeoutMs: number, externalSignal?: AbortSignal)
     }
   }
 
-  const timer = window.setTimeout(() => {
+  const timer = globalThis.setTimeout(() => {
     timedOut = true;
     controller.abort(new Error('CLIENT_TIMEOUT'));
   }, timeoutMs);
 
   const cleanup = () => {
-    window.clearTimeout(timer);
+    globalThis.clearTimeout(timer);
     externalSignal?.removeEventListener('abort', onExternalAbort);
   };
 
@@ -157,8 +168,9 @@ async function postJson<T>(
     const code = typeof data?.code === 'string' ? data.code : undefined;
     const detail = typeof data?.detail === 'string' ? data.detail : undefined;
     const retryAfterMs = typeof data?.retryAfterMs === 'number' ? data.retryAfterMs : undefined;
+    const cooldownUntil = typeof data?.cooldownUntil === 'number' ? data.cooldownUntil : undefined;
     if (serverMsg) {
-      throw new ApiError(serverMsg, res.status, code, detail, retryAfterMs);
+      throw new ApiError(serverMsg, res.status, code, detail, retryAfterMs, cooldownUntil);
     }
     if (res.status === 403) {
       throw new ApiError(
@@ -173,6 +185,7 @@ async function postJson<T>(
       code,
       detail,
       retryAfterMs,
+      cooldownUntil,
     );
   }
   return data as T;
@@ -187,12 +200,18 @@ export async function fetchHealth(): Promise<ServerHealthInfo> {
 }
 
 export async function resetAiCooldown(): Promise<ServerHealthInfo> {
-  const res = await fetch('/api/ai/reset-cooldown', { method: 'POST' });
-  aiRequestManager.clearCooldown();
-  if (!res.ok) return { ok: false, aiConfigured: false, configuredProviders: [] };
-  const payload = (await res.json()) as ServerHealthInfo;
-  aiRequestManager.setServerHealth(payload);
+  let payload: ServerHealthInfo = { ok: false, aiConfigured: false, configuredProviders: [] };
+  await aiRequestManager.recoverNow(async () => {
+    const res = await fetch('/api/ai/reset-cooldown', { method: 'POST' });
+    if (!res.ok) return;
+    payload = (await res.json()) as ServerHealthInfo;
+    aiRequestManager.setServerHealth(payload);
+  });
   return payload;
+}
+
+if (typeof window !== 'undefined') {
+  aiRequestManager.setCooldownExpiredProbe(() => fetchHealth());
 }
 
 export async function requestAiWorldBuilder(
@@ -200,17 +219,22 @@ export async function requestAiWorldBuilder(
     promptText: string;
     proName: string;
     proGender: string;
+    proPortraitUrl?: string;
     proRaceId?: string;
     proRaceName?: string;
     proVoiceTone?: VoiceToneId | 'auto';
     hasCompanion: boolean;
     compName: string;
     compGender: string;
+    compPortraitUrl?: string;
     compVoiceTone?: VoiceToneId | 'auto';
     boundaries: string;
     worldScale?: WorldScale;
     outerWorldConcept?: string;
     powerTags?: string[];
+    powerSpecs?: CustomPowerSpec[];
+    toneTags?: string[];
+    sovereignPreset?: SovereignStartingPreset;
     universePrompt?: string;
     unboundCreativity?: boolean;
     adultProfile?: AdultContentProfile;
@@ -405,6 +429,17 @@ function normalizeTurnResult(
         ? tr.npcDramaTriggered
         : null,
     craftedLoot: Array.isArray(tr.craftedLoot) ? tr.craftedLoot : undefined,
+    protagonistUpdate: tr.protagonistUpdate
+      ? {
+          ...tr.protagonistUpdate,
+          ...(tr.protagonistUpdate.gender
+            ? { gender: normalizeGenderOption(tr.protagonistUpdate.gender) }
+            : {}),
+        }
+      : tr.protagonistUpdate,
+    kingdomDeltas: tr.kingdomDeltas || null,
+    businessUpdates: Array.isArray(tr.businessUpdates) ? tr.businessUpdates : [],
+    marriageUpdates: Array.isArray(tr.marriageUpdates) ? tr.marriageUpdates : [],
     suggestedActions:
       normalizedSuggestions.length > 0
         ? normalizedSuggestions
@@ -436,25 +471,49 @@ export async function requestAiTurn(
   return normalizeTurnResult(session, settings, data.turnResult);
 }
 
+export interface TurnRetryInfo {
+  attempt: number;
+  maxAttempts: number;
+  delayMs: number;
+  nextRetryAt: number;
+  kind: 'rate_limit' | 'transient';
+  reason: string;
+  errorCode?: string;
+  errorMessage: string;
+}
+
+export interface TurnStreamBackoffOptions {
+  maxRetries?: number;
+  baseDelayMs?: number;
+  multiplier?: number;
+  maxAutoWaitMs?: number;
+  jitterMaxMs?: number;
+  jitterFn?: () => number;
+  syncManager?: boolean;
+  sleepImpl?: (ms: number, signal?: AbortSignal) => Promise<void>;
+}
+
 export interface TurnStreamCallbacks {
   signal?: AbortSignal;
   onStatus?: (status: {
-    stage: 'connecting' | 'streaming' | 'fallback';
+    stage: 'connecting' | 'streaming' | 'fallback' | 'retrying';
     provider?: string;
     model?: string;
     label?: string;
     reset?: boolean;
   }) => void;
   onChunk?: (accumulatedNarration: string) => void;
+  onRetry?: (info: TurnRetryInfo) => void;
+  backoffOptions?: TurnStreamBackoffOptions;
 }
 
-export async function requestAiTurnStream(
+async function executeSingleTurnStreamAttempt(
   session: SessionState,
   userInput: string,
   mode: 'ic' | 'ooc',
   settings: AppSettings,
-  rerollPrevious = '',
-  callbacks: TurnStreamCallbacks = {},
+  rerollPrevious: string,
+  callbacks: Pick<TurnStreamCallbacks, 'signal' | 'onStatus' | 'onChunk'>,
 ): Promise<TurnResult> {
   const { signal: externalSignal, onStatus, onChunk } = callbacks;
   const linked = createLinkedController(STREAM_CLIENT_TIMEOUT_MS, externalSignal);
@@ -488,8 +547,9 @@ export async function requestAiTurnStream(
     throw err;
   }
 
-  const contentType = res.headers.get('content-type') || '';
+  const contentType = res.headers?.get?.('content-type') || '';
   if (!res.ok || !res.body || !contentType.includes('text/event-stream')) {
+    const retryAfterHeaderMs = parseRetryAfterHeaderValue(res.headers?.get?.('retry-after'));
     const rawText = await res.text().catch(() => '');
     linked.cleanup();
     let data: Record<string, unknown> = {};
@@ -503,13 +563,16 @@ export async function requestAiTurnStream(
     const serverMsg = typeof data?.error === 'string' ? data.error : '';
     const code = typeof data?.code === 'string' ? data.code : undefined;
     const detail = typeof data?.detail === 'string' ? data.detail : undefined;
-    const retryAfterMs = typeof data?.retryAfterMs === 'number' ? data.retryAfterMs : undefined;
+    const retryAfterMs =
+      typeof data?.retryAfterMs === 'number' ? data.retryAfterMs : retryAfterHeaderMs;
+    const cooldownUntil = typeof data?.cooldownUntil === 'number' ? data.cooldownUntil : undefined;
     throw new ApiError(
       serverMsg || `เซิร์ฟเวอร์ตอบกลับผิดพลาด (${res.status})`,
       res.status || 502,
       code,
       detail,
       retryAfterMs,
+      cooldownUntil,
     );
   }
 
@@ -577,7 +640,8 @@ export async function requestAiTurnStream(
       const code = typeof payload.code === 'string' ? payload.code : 'STREAM_ERROR';
       const detail = typeof payload.detail === 'string' ? payload.detail : undefined;
       const retryAfterMs = typeof payload.retryAfterMs === 'number' ? payload.retryAfterMs : undefined;
-      throw new ApiError(msg, status, code, detail, retryAfterMs);
+      const cooldownUntil = typeof payload.cooldownUntil === 'number' ? payload.cooldownUntil : undefined;
+      throw new ApiError(msg, status, code, detail, retryAfterMs, cooldownUntil);
     }
   };
 
@@ -628,6 +692,112 @@ export async function requestAiTurnStream(
   }
 
   return finalResult;
+}
+
+export async function requestAiTurnStream(
+  session: SessionState,
+  userInput: string,
+  mode: 'ic' | 'ooc',
+  settings: AppSettings,
+  rerollPrevious = '',
+  callbacks: TurnStreamCallbacks = {},
+): Promise<TurnResult> {
+  const { signal: externalSignal, onStatus, onChunk, onRetry, backoffOptions } = callbacks;
+  const syncManager = backoffOptions?.syncManager !== false;
+  const maxRetries = backoffOptions?.maxRetries ?? TURN_STREAM_MAX_RETRIES;
+  const sleep =
+    backoffOptions?.sleepImpl ??
+    ((ms: number, sig?: AbortSignal) => aiRequestManager.waitRetryBackoff(ms, sig));
+
+  let retryIndex = 0;
+
+  while (true) {
+    if (retryIndex > 0) {
+      onChunk?.('');
+      onStatus?.({
+        stage: 'connecting',
+        label: `กำลังลองเชื่อมต่อใหม่ (ครั้งที่ ${retryIndex}/${maxRetries})...`,
+        reset: true,
+      });
+    }
+
+    try {
+      const result = await executeSingleTurnStreamAttempt(
+        session,
+        userInput,
+        mode,
+        settings,
+        rerollPrevious,
+        { signal: externalSignal, onStatus, onChunk },
+      );
+      if (syncManager) {
+        aiRequestManager.clearAutoRetryState();
+      }
+      return result;
+    } catch (err) {
+      const decision = computeTurnBackoffDecision({
+        err,
+        retryIndex,
+        maxRetries,
+        baseDelayMs: backoffOptions?.baseDelayMs,
+        multiplier: backoffOptions?.multiplier,
+        maxAutoWaitMs: backoffOptions?.maxAutoWaitMs,
+        jitterMaxMs: backoffOptions?.jitterMaxMs,
+        jitterFn: backoffOptions?.jitterFn,
+        signal: externalSignal,
+      });
+
+      if (!decision.shouldRetry) {
+        if (syncManager) {
+          aiRequestManager.clearAutoRetryState();
+          if (decision.kind === 'rate_limit' && decision.delayMs > 0) {
+            aiRequestManager.enterCooldown('โควตา Free Tier เต็มชั่วคราว', decision.delayMs);
+          }
+        }
+        throw err;
+      }
+
+      const errorMessage =
+        err instanceof Error ? err.message : 'เกิดข้อผิดพลาดระหว่างสตรีมข้อมูล';
+      const retryInfo: TurnRetryInfo = {
+        attempt: decision.attempt,
+        maxAttempts: decision.maxAttempts,
+        delayMs: decision.delayMs,
+        nextRetryAt: Date.now() + decision.delayMs,
+        kind: decision.kind === 'rate_limit' ? 'rate_limit' : 'transient',
+        reason: decision.reason,
+        errorCode: decision.errorCode,
+        errorMessage,
+      };
+
+      onRetry?.(retryInfo);
+      onStatus?.({
+        stage: 'retrying',
+        label: `${decision.reason} (${decision.attempt}/${decision.maxAttempts})`,
+        reset: true,
+      });
+
+      if (syncManager) {
+        aiRequestManager.setAutoRetryState({
+          attempt: decision.attempt,
+          maxAttempts: decision.maxAttempts,
+          delayMs: decision.delayMs,
+          reason: decision.reason,
+          errorCode: decision.errorCode,
+        });
+      }
+
+      try {
+        await sleep(decision.delayMs, externalSignal);
+      } finally {
+        if (syncManager) {
+          aiRequestManager.clearAutoRetryState();
+        }
+      }
+
+      retryIndex += 1;
+    }
+  }
 }
 
 export async function requestAiEpisodeRecap(

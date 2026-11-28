@@ -23,6 +23,7 @@ import type { RelationshipBondActionType } from '../../utils/relationships/famil
 import { getHeroineArchetypeSpec, getHaremStatusLabelThai, normalizeHaremConfig } from '../../utils/haremEngine';
 import { enrichCastMember } from '../../utils/npcSimulation/npcEngine';
 import { getRelationshipTier } from '../../utils/storyEngine';
+import { resolveSessionCoherence } from '../../utils/coherence/worldCoherenceEngine';
 import { VOICE_TONE_OPTIONS, getVoiceToneProfile, normalizeVoiceToneId } from '../../utils/voiceTone';
 import { AnimePortrait } from '../AnimePortrait';
 import { FamilyTreeCanvas } from './FamilyTreeCanvas';
@@ -65,6 +66,7 @@ interface RelationshipsTabViewProps {
   onRemoveFamilyEdge: (edgeId: string) => void;
   onRenameClan: (clanName: string) => void;
   onResolveNpcDrama?: (eventId: string, choiceId: string) => void;
+  onQuickProposeMarriage?: (castId: string) => void;
 }
 
 const DIMENSION_SPECS = [
@@ -103,6 +105,7 @@ export const RelationshipsTabView: React.FC<RelationshipsTabViewProps> = ({
   onRemoveFamilyEdge,
   onRenameClan,
   onResolveNpcDrama,
+  onQuickProposeMarriage,
 }) => {
   const [subView, setSubView] = useState<'family' | 'network' | 'timeline'>('family');
   const [affinityFilterCharId, setAffinityFilterCharId] = useState<string>('all');
@@ -607,6 +610,11 @@ export const RelationshipsTabView: React.FC<RelationshipsTabViewProps> = ({
                           : '#94a3b8';
                   const npcEdges = Object.values(enrichedChar.npcRelationships || {});
                   const dims = enrichedChar.relationshipDimensions;
+                  const marriageMatch = (session.marriages || []).find(
+                    (m) =>
+                      m.partnerCastId === enrichedChar.id ||
+                      m.partnerName.trim().toLowerCase() === enrichedChar.name.trim().toLowerCase(),
+                  );
 
                   return (
                     <div
@@ -654,6 +662,15 @@ export const RelationshipsTabView: React.FC<RelationshipsTabViewProps> = ({
                                 <span className="text-xs font-normal text-emerald-300">
                                   {' '}
                                   · {enrichedChar.raceName}
+                                </span>
+                              )}
+                              {marriageMatch && (
+                                <span className="text-xs font-normal text-rose-300">
+                                  {' '}
+                                  ·{' '}
+                                  {marriageMatch.status === 'married'
+                                    ? 'คู่สมรสทางการเมือง'
+                                    : 'คู่หมั้นทางการเมือง'}
                                 </span>
                               )}
                             </div>
@@ -851,6 +868,18 @@ export const RelationshipsTabView: React.FC<RelationshipsTabViewProps> = ({
                         >
                           สาบานผูกพัน
                         </button>
+                        {resolveSessionCoherence(session).canPoliticalMarriage &&
+                          !marriageMatch &&
+                          onQuickProposeMarriage && (
+                          <button
+                            type="button"
+                            disabled={isBusy}
+                            onClick={() => onQuickProposeMarriage(enrichedChar.id)}
+                            className="px-2.5 py-1 rounded-lg bg-rose-500/15 hover:bg-rose-500/25 border border-rose-400/35 text-[11px] text-rose-200 disabled:opacity-40 whitespace-nowrap"
+                          >
+                            {resolveSessionCoherence(session).labels.relationshipsMarriageCta}
+                          </button>
+                        )}
                       </div>
 
                       {/* Living NPC Schedule & Private Chat Shortcut */}

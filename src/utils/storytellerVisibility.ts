@@ -52,7 +52,10 @@ export function getVisibleStoryTabs(session: SessionState): StoryTab[] {
   const hasEconomyOrPolitics =
     !isBlankOrigin ||
     Boolean(session.economy && (session.economy.tradeCommodities.length > 0 || session.economy.ledgerLogs.length > 0)) ||
-    Boolean(session.politics && session.politics.factions.length > 0);
+    Boolean(session.politics && session.politics.factions.length > 0) ||
+    Boolean(session.kingdom) ||
+    (session.ventures?.length || 0) > 0 ||
+    (session.marriages?.length || 0) > 0;
   if (hasEconomyOrPolitics) {
     tabs.push('economy_politics');
   }
@@ -82,8 +85,11 @@ export function getStorytellerActiveCategories(
 ): Record<StorytellerCategoryKey, boolean> {
   return {
     genres: draft.genres.length > 0,
-    powers: draft.powerSystems.length > 0,
-    worldScale: draft.worldScale !== 'kingdom' || draft.outerWorldConcept.trim().length > 0,
+    powers: draft.powerSystems.length > 0 || (draft.powerSpecs?.length || 0) > 0,
+    worldScale:
+      draft.worldScale !== 'kingdom' ||
+      draft.outerWorldConcept.trim().length > 0 ||
+      Boolean(draft.sovereignPreset && draft.sovereignPreset !== 'wanderer'),
     character:
       Boolean(draft.protagonistName?.trim()) ||
       Boolean(draft.protagonistGender) ||

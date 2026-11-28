@@ -40,6 +40,12 @@ import {
   normalizeStatMastery,
 } from './dynamicRpgEngine';
 import { buildInitialFamilyTree } from './relationships/familyTreeEngine';
+import {
+  buildInitialKingdomState,
+  buildInitialMarriages,
+  buildInitialVentures,
+} from './sovereign/sovereignEngine';
+import { normalizeGenderOption } from './voiceTone';
 import type {
   CastMember,
   DynamicOpeningResult,
@@ -524,6 +530,15 @@ export function createSnapshot(session: SessionState, messageIndex: number): Tur
           politicalEvents: [...(session.politics.politicalEvents || [])],
         }
       : undefined,
+    kingdom: session.kingdom
+      ? {
+          ...session.kingdom,
+          districts: session.kingdom.districts.map((d) => ({ ...d })),
+          activeDecrees: session.kingdom.activeDecrees.map((dec) => ({ ...dec })),
+        }
+      : undefined,
+    ventures: (session.ventures || []).map((v) => ({ ...v })),
+    marriages: (session.marriages || []).map((m) => ({ ...m })),
     achievements: (session.achievements || []).map((a) => ({ ...a })),
     affinityHistory: (session.affinityHistory || []).map((entry) => ({ ...entry })),
     worldClock: session.worldClock ? { ...session.worldClock } : undefined,
@@ -606,11 +621,39 @@ export function createInitialSession(world: WorldConfig): SessionState {
     world.haremConfig,
     Boolean(world.haremConfig?.enabled),
   );
+  const proGender = normalizeGenderOption(world.protagonist?.gender);
+  const proPortraitUrl = resolveCharacterAnimePortrait({
+    name: world.protagonist?.name,
+    gender: proGender,
+    role: world.protagonist?.role,
+    appearance: world.protagonist?.appearance,
+    genre: world.genre,
+    explicitUrl: world.protagonist?.portraitUrl,
+  });
+  const normalizedComp = comp
+    ? {
+        ...comp,
+        gender: normalizeGenderOption(comp.gender),
+        portraitUrl: resolveCharacterAnimePortrait({
+          name: comp.name,
+          gender: normalizeGenderOption(comp.gender),
+          role: comp.role,
+          appearance: comp.appearance,
+          mood: comp.initialMood,
+          genre: world.genre,
+          explicitUrl: comp.portraitUrl,
+          excludeUrls: [proPortraitUrl],
+        }),
+      }
+    : null;
+
   const normalizedWorld: WorldConfig = {
     ...world,
     haremConfig: normalizedHaremCfg,
     protagonist: {
       ...world.protagonist,
+      gender: proGender,
+      portraitUrl: proPortraitUrl,
       raceId: world.protagonist?.raceId || 'race-human',
       raceName: world.protagonist?.raceName || 'Human (มนุษย์)',
       persona:
@@ -619,6 +662,7 @@ export function createInitialSession(world: WorldConfig): SessionState {
       personalityProfile: world.protagonist?.personalityProfile || initialPersonality,
       currentEmotion: initialEmotion,
     },
+    companion: normalizedComp,
     worldMeters: baseMeters,
     endingDefinitions:
       Array.isArray(world.endingDefinitions) && world.endingDefinitions.length > 0
@@ -628,6 +672,17 @@ export function createInitialSession(world: WorldConfig): SessionState {
   const haremState = buildInitialHaremState(normalizedWorld);
 
   const initialRpg = buildInitialRpgState(normalizedWorld);
+  const sovBonus =
+    normalizedWorld.sovereignPreset === 'merchant_founder'
+      ? 320
+      : normalizedWorld.sovereignPreset === 'noble_house'
+        ? 220
+        : normalizedWorld.sovereignPreset === 'secret_realm'
+          ? 180
+          : 0;
+  if (sovBonus > 0) {
+    initialRpg.gold += sovBonus;
+  }
   const initialRaces = buildInitialRaces(normalizedWorld);
   const { realms, nodes, currentSubLocationId } = buildInitialRealmsAndNodes(
     normalizedWorld,
@@ -899,6 +954,9 @@ export function createInitialSession(world: WorldConfig): SessionState {
     },
     economy,
     politics,
+    kingdom: buildInitialKingdomState(normalizedWorld),
+    ventures: buildInitialVentures(normalizedWorld),
+    marriages: buildInitialMarriages(normalizedWorld, initialCast),
     worldClock: initialClock,
     familyTree: buildInitialFamilyTree(normalizedWorld, initialCast, 1),
     eventBusLogs: [],
@@ -1022,6 +1080,13 @@ export function buildLocalWorldFromPrompt({
     ? normalizeVoiceToneId(compVoiceTone)
     : inferDefaultVoiceTone({ gender: compGender, personality: 'พูดตรงไปตรงมา', role: cleanPrompt });
 
+  const localProPortrait = resolveCharacterAnimePortrait({
+    name: proName,
+    gender: proGender,
+    appearance: defaultApp,
+    genre: cleanPrompt,
+  });
+
   return {
     id: `custom-${Date.now()}`,
     title: shortTitle,
@@ -1049,12 +1114,7 @@ export function buildLocalWorldFromPrompt({
       appearance: defaultApp,
       persona: 'รอการก่อตัวจากการตัดสินใจของคุณในเรื่อง',
       voiceTone: resolvedProTone,
-      portraitUrl: resolveCharacterAnimePortrait({
-        name: proName,
-        gender: proGender,
-        appearance: defaultApp,
-        genre: cleanPrompt,
-      }),
+      portraitUrl: localProPortrait,
     },
     companion: hasCompanion
       ? {
@@ -1070,6 +1130,7 @@ export function buildLocalWorldFromPrompt({
             gender: compGender,
             appearance: resolvedCompAppearance,
             genre: cleanPrompt,
+            excludeUrls: [localProPortrait],
           }),
         }
       : null,
@@ -1216,8 +1277,8 @@ export function generateLocalTurn(
   const trimmed = userInput.trim();
   const isAction = /(โจมตี|บุก|วิ่ง|ฟัน|ยิง|หลบ|ใช้สกิล|ตรวจ|ค้น|ปะทะ)/.test(trimmed);
   const isWarm = /(ช่วย|ปกป้อง|ขอบคุณ|ไว้ใจ|ยิ้ม|ถามไถ่|ปลอบ|เจรจา|สานสัมพันธ์)/.test(trimmed);
-  const isPolitical = /(กฎหมาย|ภาษี|สภา|ขุนนาง|ฝ่าย|ข่าวกรอง|แฉ|ติดสินบน|คำสาบาน|ต่อรอง)/.test(trimmed);
-  const isEconomic = /(ซื้อ|ขาย|ตลาด|ค้าขาย|ลงทุน|ราคา|เหรียญ|ประมูล)/.test(trimmed);
+  const isPolitical = /(กฎหมาย|ภาษี|สภา|ขุนนาง|ฝ่าย|ข่าวกรอง|แฉ|ติดสินบน|คำสาบาน|ต่อรอง|แต่งงานทางการเมือง|วิวาห์|พันธมิตร|อาณาจักร)/.test(trimmed);
+  const isEconomic = /(ซื้อ|ขาย|ตลาด|ค้าขาย|ลงทุน|ราคา|เหรียญ|ประมูล|ธุรกิจ|กิจการ|โรงเตี๊ยม|คาราวาน)/.test(trimmed);
 
   const emotion: EmotionKey =
     mode === 'ooc'

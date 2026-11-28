@@ -7,6 +7,7 @@ import {
   findMatchingCommodity,
   getCraftingRecipes,
 } from '../../utils/crafting/craftingAndBaseEngine';
+import { resolveSessionCoherence } from '../../utils/coherence/worldCoherenceEngine';
 import { buildDefaultPartyLineup, computeEffectiveStats } from '../../utils/tactical/combatEngine';
 
 interface GearAndCraftingSectionProps {
@@ -57,6 +58,7 @@ export const GearAndCraftingSection: React.FC<GearAndCraftingSectionProps> = ({
     [session.partyLineup, session.world.protagonist.name, session.cast],
   );
 
+  const coherence = useMemo(() => resolveSessionCoherence(session), [session]);
   const commodities = session.economy?.tradeCommodities || [];
   const gearInventory = session.gearInventory || [];
 
@@ -70,10 +72,13 @@ export const GearAndCraftingSection: React.FC<GearAndCraftingSectionProps> = ({
         <div>
           <h3 className="text-sm sm:text-base font-semibold text-white flex items-center gap-2">
             <Hammer className="w-4 h-4 text-amber-300" />
-            <span>อุปกรณ์สวมใส่ การจัดทีม และโรงหลอมคราฟต์ (Gear, Party & Forge)</span>
+            <span>{coherence.labels.forgeSectionTitle}</span>
           </h3>
           <p className="text-xs text-slate-400 mt-0.5">
-            ค่าพลังรวมจริงคำนวณจากฐาน + อุปกรณ์ + ฐานที่มั่น + Chronicle Perks · ส่วนลดโรงหลอม {strongholdBonuses.craftingDiscountPercent}%
+            {coherence.labels.forgeHeaderSubtitle}
+            {coherence.canManageStronghold
+              ? ` ${strongholdBonuses.craftingDiscountPercent}%`
+              : ''}
           </p>
         </div>
 
@@ -86,7 +91,9 @@ export const GearAndCraftingSection: React.FC<GearAndCraftingSectionProps> = ({
             onClick={onOpenEconomyTab}
             className="text-xs font-sans text-[var(--nl-secondary)] hover:underline whitespace-nowrap shrink-0"
           >
-            อัปเกรดฐาน & ซื้อวัตถุดิบ →
+            {coherence.canManageStronghold
+              ? 'อัปเกรดฐาน & ซื้อวัตถุดิบ →'
+              : 'ตลาดอุปกรณ์ & ซื้อวัตถุดิบ →'}
           </button>
         </div>
       </div>
@@ -162,7 +169,7 @@ export const GearAndCraftingSection: React.FC<GearAndCraftingSectionProps> = ({
           <div className="space-y-2 max-h-60 overflow-y-auto pr-1">
             {gearInventory.length === 0 ? (
               <div className="rounded-xl bg-[var(--nl-bg)] border border-white/10 p-4 text-xs text-slate-400">
-                ยังไม่มีอุปกรณ์สำรองในคลัง ลองหลอมสร้างจากโรงหลอมด้านล่าง
+                {coherence.labels.forgeEmptyStashHint}
               </div>
             ) : (
               gearInventory.map((gear) => (
@@ -229,7 +236,7 @@ export const GearAndCraftingSection: React.FC<GearAndCraftingSectionProps> = ({
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="text-xs font-semibold text-white flex items-center gap-1.5">
             <Sparkles className="w-3.5 h-3.5 text-amber-300" />
-            <span>โต๊ะคราฟต์และหลอมศาสตรา (Arcane Forge Recipes)</span>
+            <span>{coherence.labels.forgeRecipesTitle}</span>
           </div>
           <span className="text-[11px] font-mono tabular-nums text-slate-400">
             เงินคงเหลือ {session.rpg.gold} {session.economy?.currencyName || 'G'}
@@ -279,7 +286,7 @@ export const GearAndCraftingSection: React.FC<GearAndCraftingSectionProps> = ({
                       : 'bg-white/5 border border-white/10 text-slate-400 cursor-not-allowed'
                   }`}
                 >
-                  {check.ok ? 'หลอมสร้าง / คราฟต์' : check.reason || 'เงื่อนไขยังไม่ครบ'}
+                  {check.ok ? coherence.labels.forgeCraftButtonLabel : check.reason || 'เงื่อนไขยังไม่ครบ'}
                 </button>
               </div>
             );

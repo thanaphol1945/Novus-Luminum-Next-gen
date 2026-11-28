@@ -11,6 +11,7 @@ import {
   resolveAiThinkingDepth,
 } from './src/utils/streamParser.ts';
 import {
+  attachRetryAfterHint,
   computeRetryDelayMs,
   formatAiErrorSummary,
   isClientAbortedError,
@@ -20,6 +21,8 @@ import {
   isQuotaExhaustedError,
   isTimeoutError,
   isTransientAiError,
+  parseRetryAfterHeaderValue,
+  parseRetryAfterMs,
   resolveApiErrorPayload,
 } from './src/utils/aiErrorUtils.ts';
 import {
@@ -37,14 +40,19 @@ import {
   getFreeModelSpec,
   getGeminiQuotaCooldownInfo,
   getKeyFingerprint,
+  getMinimumActiveCooldownInfo,
   getProviderApiKey,
   getProviderStatuses,
   isModelCooldownActive,
   isProviderCooldownActive,
   isProviderKeyBlocked,
+  markAdaptiveModelCooldown,
+  markAdaptiveProviderCooldown,
   markModelCooldown,
   markProviderCooldown,
   markProviderKeyBlocked,
+  resetModelStrike,
+  resetProviderStrike,
   resolveEmptyAttemptsErrorCode,
   resolveFreeAiMode,
   type AiProviderId,
@@ -63,8 +71,18 @@ import {
   normalizeAdultProfile,
   resolveEffectiveAdultProfile,
 } from './src/utils/adultContent.ts';
-import { buildCrossPowerSummary } from './src/utils/genrePowerEncyclopedia.ts';
+import {
+  buildCrossPowerSummary,
+  buildPowerSynergyDirectorBlock,
+  synthesizeGenreCohesion,
+} from './src/utils/genrePowerEncyclopedia.ts';
 import { normalizeHaremConfig } from './src/utils/haremEngine.ts';
+import {
+  isPortraitCompatibleWithGender,
+  normalizeGenderOption,
+  resolveCharacterAnimePortrait,
+} from './src/utils/voiceTone.ts';
+import type { CustomPowerSpec, WorldScale } from './src/types.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -276,11 +294,11 @@ function isAccountLevelQuotaError(provider: AiProviderId, errMsg: string): boole
   return /insufficient_quota|billing|credits|account|monthly limit|daily limit/i.test(errMsg);
 }
 
-function recordAttemptFailure(attempt: FreeModelAttempt, err: unknown, apiKey: string) {
+function recordAttemptFailure(attempt: FreeModelAttempt, err: unknown, apiKey: string): number | undefined {
   const msg = err instanceof Error ? err.message : String(err || '');
   if (isModelUnavailableError(err)) {
     markModelCooldown(attempt.model, `${attempt.model}_UNAVAILABLE`, 15 * 60_000);
-    return;
+    return undefined;
   }
   if (isGeminiPermanentKeyError(err) && apiKey) {
     const freeTierMissing = isFreeTierUnavailableError(err);
@@ -291,15 +309,29 @@ function recordAttemptFailure(attempt: FreeModelAttempt, err: unknown, apiKey: s
       Date.now(),
       freeTierMissing ? 'FREE_TIER_UNAVAILABLE' : 'PERMISSION_DENIED',
     );
-    return;
+    return undefined;
   }
   if (isQuotaExhaustedError(err)) {
+    const hintedMs = parseRetryAfterMs(err);
     if (isAccountLevelQuotaError(attempt.provider, msg)) {
-      markProviderCooldown(attempt.provider, `${attempt.provider.toUpperCase()}_QUOTA_429`, 90_000);
+      const appliedMs = markAdaptiveProviderCooldown(
+        attempt.provider,
+        `${attempt.provider.toUpperCase()}_QUOTA_429`,
+        hintedMs,
+      );
+      attachRetryAfterHint(err, appliedMs);
+      return appliedMs;
     } else {
-      markModelCooldown(attempt.model, `${attempt.model}_RATE_LIMITED_429`, 60_000);
+      const appliedMs = markAdaptiveModelCooldown(
+        attempt.model,
+        `${attempt.model}_RATE_LIMITED_429`,
+        hintedMs,
+      );
+      attachRetryAfterHint(err, appliedMs);
+      return appliedMs;
     }
   }
+  return undefined;
 }
 
 async function callOpenAiCompatibleText(params: {
@@ -340,7 +372,11 @@ async function callOpenAiCompatibleText(params: {
 
     const rawText = await response.text().catch(() => '');
     if (!response.ok) {
-      throw new Error(`HTTP ${response.status}: ${rawText.slice(0, 500)}`);
+      const retryHeaderMs = parseRetryAfterHeaderValue(response.headers.get('retry-after'));
+      throw attachRetryAfterHint(
+        new Error(`HTTP ${response.status}: ${rawText.slice(0, 500)}`),
+        retryHeaderMs,
+      );
     }
 
     let data: {
@@ -528,6 +564,8 @@ async function generateFreeAiText(params: {
         if (!text.trim()) {
           throw new Error('EMPTY_OUTPUT_FROM_GEMINI');
         }
+        resetProviderStrike('gemini');
+        resetModelStrike(attempt.model);
         return {
           text,
           provider: 'gemini',
@@ -535,7 +573,7 @@ async function generateFreeAiText(params: {
         };
       }
 
-      return await callOpenAiCompatibleText({
+      const openAiResult = await callOpenAiCompatibleText({
         attempt,
         apiKey,
         prompt: params.prompt,
@@ -544,6 +582,9 @@ async function generateFreeAiText(params: {
         timeoutMs: attempt.spec.isReasoningModel ? Math.max(timeoutMs, 34000) : timeoutMs,
         signal: params.signal,
       });
+      resetProviderStrike(attempt.provider);
+      resetModelStrike(attempt.model);
+      return openAiResult;
     } catch (err) {
       lastError = err;
       if (isClientAbortedError(err, params.signal)) {
@@ -590,12 +631,23 @@ const KEY_CONFIGURATION_NOTICE_CODES = new Set([
   'RATE_LIMITED',
 ]);
 
+function buildSynchronizedErrorPayload(err: unknown) {
+  const minCooldown = getMinimumActiveCooldownInfo('auto');
+  const parsedHint = parseRetryAfterMs(err);
+  const effectiveRetryMs = minCooldown.active ? minCooldown.minRemainingMs : parsedHint;
+  const effectiveUntil = minCooldown.active ? minCooldown.cooldownUntil : undefined;
+  return resolveApiErrorPayload(err, {
+    retryAfterMs: effectiveRetryMs,
+    cooldownUntil: effectiveUntil,
+  });
+}
+
 function handleApiError(res: express.Response, err: unknown, signal?: AbortSignal) {
   if (isClientAbortedError(err, signal) || res.writableEnded) {
     if (!res.writableEnded) res.end();
     return;
   }
-  const payload = resolveApiErrorPayload(err);
+  const payload = buildSynchronizedErrorPayload(err);
   if (KEY_CONFIGURATION_NOTICE_CODES.has(payload.code)) {
     console.warn('[Novus Luminum AI Notice]', payload.code, payload.detail || payload.error);
   } else {
@@ -606,6 +658,7 @@ function handleApiError(res: express.Response, err: unknown, signal?: AbortSigna
     code: payload.code,
     ...(payload.detail ? { detail: payload.detail } : {}),
     ...(payload.retryAfterMs ? { retryAfterMs: payload.retryAfterMs } : {}),
+    ...(payload.cooldownUntil ? { cooldownUntil: payload.cooldownUntil } : {}),
   });
 }
 
@@ -638,17 +691,25 @@ async function createServer() {
     },
   );
 
+  let lastCooldownResetAt = 0;
+
   app.get('/api/health', (_req, res) => {
-    const cooldown = getGeminiQuotaCooldownInfo();
+    const now = Date.now();
+    const cooldown = getGeminiQuotaCooldownInfo(now);
+    const minCooldown = getMinimumActiveCooldownInfo('auto', process.env, now);
     const configuredProviders = getConfiguredProviders();
-    const providerStatuses = getProviderStatuses();
+    const providerStatuses = getProviderStatuses(process.env, now);
     res.json({
       ok: true,
+      serverNow: now,
       aiConfigured: configuredProviders.length > 0,
       configuredProviders,
       providerStatuses,
       geminiCooldownActive: cooldown.active,
       geminiCooldownRemainingMs: cooldown.remainingMs,
+      cooldownUntil: minCooldown.cooldownUntil,
+      cooldownRemainingMs: minCooldown.minRemainingMs,
+      circuitState: minCooldown.active ? 'open' : 'closed',
       allowedFreeModels: Array.from(ALLOWED_FREE_MODELS),
       freeModels: FREE_MODEL_CATALOG,
       providerOrder: FREE_PROVIDER_ORDER,
@@ -657,14 +718,22 @@ async function createServer() {
   });
 
   app.post('/api/ai/reset-cooldown', (_req, res) => {
-    clearAllProviderCooldowns();
+    const now = Date.now();
+    if (now - lastCooldownResetAt >= 500) {
+      clearAllProviderCooldowns();
+      lastCooldownResetAt = now;
+    }
     const configuredProviders = getConfiguredProviders();
-    const providerStatuses = getProviderStatuses();
+    const providerStatuses = getProviderStatuses(process.env, now);
     res.json({
       ok: true,
+      serverNow: now,
       aiConfigured: configuredProviders.length > 0,
       configuredProviders,
       providerStatuses,
+      cooldownUntil: 0,
+      cooldownRemainingMs: 0,
+      circuitState: 'closed',
     });
   });
 
@@ -676,14 +745,16 @@ async function createServer() {
       if (!proName) {
         return res.status(400).json({ error: 'กรุณาระบุชื่อตัวเอก' });
       }
-      const proGender = String(body.proGender || 'ไม่ระบุ').slice(0, 20);
+      const proGender = normalizeGenderOption(String(body.proGender || 'ไม่ระบุ').slice(0, 20));
+      const proPortraitUrl = typeof body.proPortraitUrl === 'string' ? body.proPortraitUrl : undefined;
       const proRaceId = String(body.proRaceId || '').trim().slice(0, 60);
       const proRaceName = String(body.proRaceName || 'Human (มนุษย์)').slice(0, 60);
       const rawProTone = String(body.proVoiceTone || 'auto').trim().toLowerCase();
       const proVoiceTone = rawProTone !== 'auto' && VOICE_TONE_DIRECTIVES[rawProTone] ? rawProTone : '';
       const hasCompanion = Boolean(body.hasCompanion);
       const compName = String(body.compName || '').trim().slice(0, 60);
-      const compGender = String(body.compGender || 'หญิง').slice(0, 20);
+      const compGender = normalizeGenderOption(String(body.compGender || 'หญิง').slice(0, 20));
+      const compPortraitUrl = typeof body.compPortraitUrl === 'string' ? body.compPortraitUrl : undefined;
       const rawCompTone = String(body.compVoiceTone || 'auto').trim().toLowerCase();
       const compVoiceTone = rawCompTone !== 'auto' && VOICE_TONE_DIRECTIVES[rawCompTone] ? rawCompTone : '';
       const promptText = String(
@@ -692,12 +763,34 @@ async function createServer() {
       const boundaries = String(
         body.boundaries || 'กำหนดธีมหลักและกติกาโลกตามไอเดียผู้เล่น โดยเปิดโอกาสให้เรื่องราวพัฒนาได้หลากหลาย',
       ).slice(0, 800);
-      const worldScale = String(body.worldScale || 'kingdom').slice(0, 40);
+      const worldScale = String(body.worldScale || 'kingdom').slice(0, 40) as WorldScale;
       const outerWorldConcept = String(body.outerWorldConcept || '').trim().slice(0, 600);
       const universePrompt = String(body.universePrompt || '').trim().slice(0, 600);
+      const powerSpecs: CustomPowerSpec[] = Array.isArray(body.powerSpecs)
+        ? (body.powerSpecs as Array<Record<string, unknown>>)
+            .filter((s) => s && typeof s === 'object' && String(s.name || '').trim())
+            .slice(0, 8)
+            .map((s, idx) => ({
+              id: String(s.id || `power-${idx + 1}`),
+              encyclopediaId:
+                typeof s.encyclopediaId === 'string'
+                  ? s.encyclopediaId
+                  : typeof s.powerId === 'string'
+                    ? s.powerId
+                    : undefined,
+              name: String(s.name).trim().slice(0, 80),
+              description: String(s.description || '').trim().slice(0, 500),
+              originOrActivation: s.originOrActivation ? String(s.originOrActivation).trim().slice(0, 280) : undefined,
+              limitationOrCost: s.limitationOrCost ? String(s.limitationOrCost).trim().slice(0, 280) : undefined,
+            }))
+        : [];
       const powerTags = Array.isArray(body.powerTags)
         ? body.powerTags.map((p) => String(p).trim()).filter(Boolean).slice(0, 12)
+        : powerSpecs.map((p) => p.name);
+      const toneTags = Array.isArray(body.toneTags)
+        ? body.toneTags.map((t) => String(t).trim()).filter(Boolean).slice(0, 12)
         : [];
+      const sovereignPreset = typeof body.sovereignPreset === 'string' ? body.sovereignPreset : undefined;
       const unboundCreativity = body.unboundCreativity !== false;
       const settings = (body.settings || {}) as Record<string, unknown>;
       const adultProfile = normalizeAdultProfile(
@@ -709,6 +802,20 @@ async function createServer() {
         Boolean((body.haremConfig as Record<string, unknown> | undefined)?.enabled),
       );
       const powerSummary = buildCrossPowerSummary(powerTags);
+      const cohesion = synthesizeGenreCohesion(
+        toneTags,
+        powerSpecs.length > 0 ? powerSpecs : powerTags,
+        worldScale,
+      );
+      const powerSpecsPrompt =
+        powerSpecs.length > 0
+          ? `\n- รายละเอียดพลังเฉพาะตัวที่ผู้เล่นกำหนดเอง:\n${powerSpecs
+              .map(
+                (p, idx) =>
+                  `  ${idx + 1}. "${p.name}": ${p.description || 'ตามบริบท'}${p.originOrActivation ? ` | ที่มา/ปลุกพลัง: ${p.originOrActivation}` : ''}${p.limitationOrCost ? ` | ราคา/ขีดจำกัด: ${p.limitationOrCost}` : ''}`,
+              )
+              .join('\n')}`
+          : '';
 
       const uniqueSeed = Math.floor(Math.random() * 900000) + 100000;
       const scenarioSeed =
@@ -724,13 +831,14 @@ async function createServer() {
       const prompt = `คุณคือหัวหน้านักออกแบบโลกและจักรวาลอนิเมะ RPG (AI-First World Architect) [Seed #${uniqueSeed}]
 จงออกแบบโลกอนิเมะสวมบทบาทภาษาไทยที่มี Lore ลุ่มลึก ไม่ซ้ำซาก และเปิดกว้างตามข้อมูลของผู้เล่น:
 - ไอเดียโลก / Prompt: "${promptText}"
-- สเกลโลกที่ต้องการ: ${getWorldScaleLabelThai(worldScale as 'local' | 'kingdom' | 'planetary' | 'cosmic' | 'multiverse')} (${worldScale})
+- สเกลโลกที่ต้องการ: ${getWorldScaleLabelThai(worldScale)} (${worldScale})
+- แกนผสมผสานแนวเรื่องให้กลมกลืน (Genre Cohesion): ${cohesion.harmonizedSummary} (${cohesion.recommendedToneBalance})
 - สิ่งที่อยู่นอกโลก / นอกจักรวาล: ${outerWorldConcept || 'ให้ AI คิดตำนานหรือความจริงนอกขอบโลกที่เข้ากับเรื่อง (หรือระบุว่าโลกตัดขาดอย่างมีเหตุผล)'}
-- แนวทางพลัง / ระบบพลังที่ผสม: ${powerTags.length > 0 ? `${powerTags.join(' + ')} (${powerSummary.synergyLabel}: ${powerSummary.synergyConcept})` : 'ออกแบบให้เข้ากับไอเดียโลก (สามารถผสมเวทมนตร์ ลมปราณ พลังอนิเมะ หรือไซไฟได้)'}
+- แนวทางพลัง / ระบบพลังที่ผสม: ${powerTags.length > 0 ? `${powerTags.join(' + ')} (${powerSummary.synergyLabel}: ${powerSummary.synergyConcept})` : 'ออกแบบให้เข้ากับไอเดียโลก (สามารถผสมเวทมนตร์ ลมปราณ พลังอนิเมะ หรือไซไฟได้)'}${powerSpecsPrompt}
 - แนวทางเพิ่มเติม / โทนเรื่อง: "${boundaries}"${universePrompt ? `\n- สไตล์จักรวาลที่ผู้เล่นขอ: "${universePrompt}"` : ''}
 - อิสระเชิงสร้างสรรค์: ${unboundCreativity ? 'Unbound (เปิดกว้าง ไร้ข้อจำกัด สามารถผสมข้ามแนวหรือขยายสู่มิตินอกโลกได้)' : 'Focused (คุมธีมหลักให้แน่น)'}
 - ชื่อตัวเอก (ต้องใช้ชื่อนี้): "${proName}"
-- เพศตัวเอก (ต้องใช้เพศนี้): "${proGender}"
+- เพศตัวเอก (ต้องใช้เพศนี้และห้ามขัดแย้งในคำบรรยายหรือรูปภาพ): "${proGender}"
 - เผ่าพันธุ์ตัวเอก: "${proRaceName}"${proVoiceTone ? `\n- โทนเสียงตัวเอก (ต้องใช้ค่านี้): "${proVoiceTone}" (${VOICE_TONE_DIRECTIVES[proVoiceTone]})` : ''}
 - คู่บทบาท: ${compDirective}${haremBuilderDirective}
 - แนวทางสถานการณ์เปิดฉากสำหรับรอบนี้: "${scenarioSeed}"
@@ -738,9 +846,10 @@ ${buildDialogueDirectives(settings, adultProfile.enabled, adultProfile)}
 
 เงื่อนไขสำคัญ:
 1. สร้าง "universePrompt" เฉพาะตัวของจักรวาลนี้ (บรรยายน้ำเสียงการเล่าเรื่อง เอกลักษณ์สังคม กฎลึก และบรรยากาศไม่ให้ซ้ำเรื่องอื่น)
-2. สร้าง "startingLocationPool" จำนวน 4 สถานที่เริ่มต้นที่หลากหลาย (เช่น ย่านเมือง ตลาดมืด ชายแดน สถานที่ลึกลับ หรือวงโคจร) และ "openingHookPool" 4 ปมเริ่มต้นที่ต่างกัน เพื่อใช้สุ่มเปิดฉากใหม่ไม่ซ้ำเดิมในทุกรอบ
+2. สร้าง "startingLocationPool" จำนวน 4 สถานที่เริ่มต้นที่หลากหลาย และ "openingHookPool" 4 ปมเริ่มต้นที่ต่างกัน
 3. ตัวเอกให้ตั้งค่า "persona" เป็น "รอการก่อตัวจากการตัดสินใจของคุณในเรื่อง" ห้ามกำหนดนิสัยตัวเอกตายตัวก่อนเริ่มเล่น
-4. เขียนฉากเปิดเรื่องภาษาไทย 2-3 ย่อหน้า ใช้ *...* สำหรับบรรยาย และ "..." สำหรับบทสนทนา
+4. เปิดกว้างด้านเกมการเมือง การทำธุรกิจ การแต่งงานทางการเมือง และการสร้างอาณาจักรให้เชื่อมโยงเข้ากับโลกนี้ได้จริง
+5. เขียนฉากเปิดเรื่องภาษาไทย 2-3 ย่อหน้า ใช้ *...* สำหรับบรรยาย และ "..." สำหรับบทสนทนา
 
 ตอบเป็น JSON เท่านั้น:
 {
@@ -796,10 +905,21 @@ ${buildDialogueDirectives(settings, adultProfile.enabled, adultProfile)}
         (VOICE_TONE_DIRECTIVES[String(rawPro.voiceTone || '').toLowerCase()]
           ? String(rawPro.voiceTone).toLowerCase()
           : 'neutral');
+      const validProPortrait =
+        proPortraitUrl && isPortraitCompatibleWithGender(proPortraitUrl, proGender)
+          ? proPortraitUrl
+          : resolveCharacterAnimePortrait({
+              name: proName,
+              gender: proGender,
+              role: String(rawPro.role || ''),
+              appearance: String(rawPro.appearance || ''),
+              genre: String(parsed.genre || ''),
+            });
       parsed.protagonist = {
         ...rawPro,
         name: proName,
         gender: proGender,
+        portraitUrl: validProPortrait,
         ...(proRaceId ? { raceId: proRaceId } : {}),
         raceName: proRaceName,
         voiceTone: resolvedProTone,
@@ -812,10 +932,25 @@ ${buildDialogueDirectives(settings, adultProfile.enabled, adultProfile)}
           (VOICE_TONE_DIRECTIVES[String(rawComp.voiceTone || '').toLowerCase()]
             ? String(rawComp.voiceTone).toLowerCase()
             : 'neutral');
+        const resolvedCompGender = normalizeGenderOption(compGender || String(rawComp.gender || 'ไม่ระบุ'));
+        const validCompPortrait =
+          compPortraitUrl &&
+          compPortraitUrl !== validProPortrait &&
+          isPortraitCompatibleWithGender(compPortraitUrl, resolvedCompGender)
+            ? compPortraitUrl
+            : resolveCharacterAnimePortrait({
+                name: compName || String(rawComp.name || 'คู่หูนิรนาม'),
+                gender: resolvedCompGender,
+                role: String(rawComp.role || ''),
+                appearance: String(rawComp.appearance || ''),
+                genre: String(parsed.genre || ''),
+                excludeUrls: [validProPortrait],
+              });
         parsed.companion = {
           ...rawComp,
           name: compName || String(rawComp.name || 'คู่หูนิรนาม'),
-          gender: compGender || String(rawComp.gender || 'ไม่ระบุ'),
+          gender: resolvedCompGender,
+          portraitUrl: validCompPortrait,
           voiceTone: resolvedCompTone,
         };
       } else {
@@ -825,6 +960,10 @@ ${buildDialogueDirectives(settings, adultProfile.enabled, adultProfile)}
       parsed.worldScale = parsed.worldScale || worldScale;
       parsed.outerWorldConcept = parsed.outerWorldConcept || outerWorldConcept || undefined;
       parsed.powerTags = powerTags.length > 0 ? powerTags : undefined;
+      parsed.powerSpecs = powerSpecs.length > 0 ? powerSpecs : undefined;
+      parsed.toneTags = toneTags.length > 0 ? toneTags : undefined;
+      parsed.sovereignPreset = sovereignPreset || undefined;
+      parsed.genreCohesion = cohesion;
       parsed.unboundCreativity = unboundCreativity;
       parsed.isMature = Boolean(adultProfile.enabled);
       parsed.adultProfile = adultProfile;
@@ -854,12 +993,38 @@ ${buildDialogueDirectives(settings, adultProfile.enabled, adultProfile)}
       const genres = Array.isArray(input.genres)
         ? input.genres.map((g) => String(g).trim()).filter(Boolean).slice(0, 14)
         : [];
-      const worldScale = String(input.worldScale || 'multiverse').slice(0, 40);
+      const worldScale = String(input.worldScale || 'kingdom').slice(0, 40) as WorldScale;
       const outerWorldConcept = String(input.outerWorldConcept || '').trim().slice(0, 600);
+      const powerSpecs: CustomPowerSpec[] = Array.isArray(input.powerSpecs)
+        ? (input.powerSpecs as Array<Record<string, unknown>>)
+            .filter((s) => s && typeof s === 'object' && String(s.name || '').trim())
+            .slice(0, 8)
+            .map((s, idx) => ({
+              id: String(s.id || `power-${idx + 1}`),
+              encyclopediaId:
+                typeof s.encyclopediaId === 'string'
+                  ? s.encyclopediaId
+                  : typeof s.powerId === 'string'
+                    ? s.powerId
+                    : undefined,
+              name: String(s.name).trim().slice(0, 80),
+              description: String(s.description || '').trim().slice(0, 500),
+              originOrActivation: s.originOrActivation ? String(s.originOrActivation).trim().slice(0, 280) : undefined,
+              limitationOrCost: s.limitationOrCost ? String(s.limitationOrCost).trim().slice(0, 280) : undefined,
+            }))
+        : [];
       const powerSystems = Array.isArray(input.powerSystems)
         ? input.powerSystems.map((p) => String(p).trim()).filter(Boolean).slice(0, 14)
-        : [];
+        : powerSpecs.map((p) => p.name);
+      const sovereignPreset = typeof input.sovereignPreset === 'string' ? input.sovereignPreset : 'noble_house';
+      const templateId = typeof input.templateId === 'string' ? input.templateId : undefined;
+      const proPortraitUrl = typeof input.protagonistPortraitUrl === 'string' ? input.protagonistPortraitUrl : undefined;
       const powerSummary = buildCrossPowerSummary(powerSystems);
+      const cohesion = synthesizeGenreCohesion(
+        genres,
+        powerSpecs.length > 0 ? powerSpecs : powerSystems,
+        worldScale,
+      );
       const adultProfile = normalizeAdultProfile(
         input.adultProfile as Record<string, unknown> | undefined,
         Boolean((input.adultProfile as Record<string, unknown> | undefined)?.enabled),
@@ -877,8 +1042,12 @@ ${buildDialogueDirectives(settings, adultProfile.enabled, adultProfile)}
             ? 'dramatic'
             : 'romantic';
       const proNameHint = String(input.protagonistName || '').trim().slice(0, 60);
-      const proGenderHint =
-        String(input.protagonistGender || '').trim().slice(0, 20) || (haremEnabled ? 'ชาย' : '');
+      const rawProGender = String(input.protagonistGender || '').trim().slice(0, 20);
+      const proGenderHint = rawProGender
+        ? normalizeGenderOption(rawProGender)
+        : haremEnabled
+          ? 'ชาย'
+          : '';
       const companionMode =
         input.companionMode === 'solo' || input.companionMode === 'companion'
           ? input.companionMode
@@ -888,6 +1057,16 @@ ${buildDialogueDirectives(settings, adultProfile.enabled, adultProfile)}
       const genesisSeed = Math.floor(Math.random() * 999999) + 100000;
       const scenarioAngle =
         OPENING_SCENARIO_SEEDS[Math.floor(Math.random() * OPENING_SCENARIO_SEEDS.length)];
+
+      const powerSpecsBlock =
+        powerSpecs.length > 0
+          ? `\n- พลังที่ผู้เล่นเลือกและอธิบายด้วยตนเอง (ต้องสะท้อนรายละเอียดเหล่านี้ในการเล่นจริง):\n${powerSpecs
+              .map(
+                (p, idx) =>
+                  `  ${idx + 1}. "${p.name}": ${p.description || 'ตามบริบท'}${p.originOrActivation ? ` | ที่มา/ปลุกพลัง: ${p.originOrActivation}` : ''}${p.limitationOrCost ? ` | ราคา/ขีดจำกัด: ${p.limitationOrCost}` : ''}`,
+              )
+              .join('\n')}`
+          : '';
 
       const companionDirective =
         companionMode === 'solo'
@@ -899,25 +1078,27 @@ ${buildDialogueDirectives(settings, adultProfile.enabled, adultProfile)}
         ? `\n- โหมดฮาเร็ม (Organic Multi-Heroine Harem · โทน ${haremTone}): เปิดใช้งาน! เน้นตัวเอกชายกับเหล่าคู่บทบาทหญิงต่างบุคลิก (เช่น ซึนเดเระ คูลเดเระ พี่สาวเย้ายวน คุณหนู ฯลฯ) แต่ในฉากเปิดเรื่องต้องเริ่มอย่างเป็นธรรมชาติ (ฉายเดี่ยว หรือ คู่หู 1 คนเท่านั้น) ห้ามโยนผู้หญิงหลายคนเข้ามารุมรักตั้งแต่บรรทัดแรก`
         : '';
 
-      const prompt = `คุณคือ "Storyteller Fantasy Architect" [Seed #${genesisSeed}]
-ภารกิจ: ผู้เล่นกำลังเริ่มต้นเรื่องราวบนผืนผ้าใบเปล่าที่ไม่มีข้อจำกัดใดๆ และเพิ่งพิมพ์ความต้องการของโลก/เนื้อเรื่องเข้ามาในแชท จงสร้างโลก ตัวตน จักรวาล และฉากเปิดเรื่องแรกที่สอดคล้องกับสิ่งที่ผู้เล่นบรรยาย 100% พร้อมสุ่มเหตุการณ์ต่อยอดอย่างสร้างสรรค์!
+      const prompt = `คุณคือ "Storyteller Fantasy Architect" [Seed #${genesisSeed}]${templateId ? ` [Template:${templateId}]` : ''}
+ภารกิจ: ผู้เล่นกำลังเริ่มต้นเรื่องราวบนผืนผ้าใบ Hybrid Genesis และเพิ่งพิมพ์ความต้องการของโลก/เนื้อเรื่องเข้ามาในแชท จงสร้างโลก ตัวตน จักรวาล และฉากเปิดเรื่องแรกที่สอดคล้อง 100% พร้อมเชื่อมแนวเรื่องที่หลากหลายให้ลงตัว!
 
 คำบรรยายความต้องการของผู้เล่นในแชท:
 "${promptText}"
 
-พารามิเตอร์ที่ผู้เล่นกดเลือกประกอบ:
+พารามิเตอร์ที่ผู้เล่นเลือกประกอบ:
 - แนวเรื่องที่ผสม: ${genres.length > 0 ? genres.join(' • ') : 'อ้างอิงจากคำบรรยายในแชทอย่างอิสระ'}
-- สเกลโลก: ${getWorldScaleLabelThai(worldScale as 'local' | 'kingdom' | 'planetary' | 'cosmic' | 'multiverse')} (${worldScale})
+- แกนหลอมรวมแนวเรื่อง (Genre Cohesion): ${cohesion.harmonizedSummary} | แนวทางสังคม/โลก: ${cohesion.recommendedToneBalance} (${cohesion.worldLawAnchor})
+- สเกลโลก: ${getWorldScaleLabelThai(worldScale)} (${worldScale})
+- ท่าทีเริ่มต้นด้านอาณาจักรและธุรกิจ (Sovereign Posture): ${sovereignPreset} (ผู้เล่นสามารถทำธุรกิจ ค้าขาย แต่งงานทางการเมือง เล่นเกมการเมือง หรือสร้างอาณาจักรได้อิสระตลอดเรื่อง)
 - สิ่งที่อยู่นอกโลก / นอกจักรวาล: ${outerWorldConcept || 'ตีความหรือขยายความจากคำขอของผู้เล่นได้เลย (หรือกำหนดปริศนานอกโลกให้ชวนค้นหา)'}
-- ระบบพลังที่ผสม: ${powerSystems.length > 0 ? `${powerSystems.join(' + ')} (ซินเนอร์จี: ${powerSummary.synergyLabel})` : 'ตีความตามคำขอในแชท (เช่น เวทมนตร์ ลมปราณ พลังอนิเมะ ระบบ ไซไฟ หรือไม่มีพลัง)'}
-- ข้อมูลตัวเอกเบื้องต้น: ชื่อ=${proNameHint || 'ดึงจากแชท หรือตั้งให้เหมาะกับโลก'}, เพศ=${proGenderHint || 'ดึงจากแชท หรือเลือกที่เหมาะสม'}
+- ระบบพลังที่ผสม: ${powerSystems.length > 0 ? `${powerSystems.join(' + ')} (ซินเนอร์จี: ${powerSummary.synergyLabel})` : 'ตีความตามคำขอในแชท'}${powerSpecsBlock}
+- ข้อมูลตัวเอกเบื้องต้น: ชื่อ=${proNameHint || 'ดึงจากแชท หรือตั้งให้เหมาะกับโลก'}, เพศ=${proGenderHint || 'ดึงจากแชท หรือเลือกที่เหมาะสม'} (ห้ามสลับเพศหรือใช้สรรพนามผิดเพศกับภาพลักษณ์!)
 - คู่บทบาท: ${companionDirective}${haremGenesisNote}
 - มุมเหตุการณ์สุ่มเสริม: "${scenarioAngle}"
 ${buildDialogueDirectives(settings, effectiveAdult.enabled, effectiveAdult)}
 
 หลักการสำคัญของ Storyteller Fantasy:
-1. ห้ามปิดกั้นหรือเปลี่ยนแนวที่ผู้เล่นขอ — ถ้าขอ Dark Fantasy ความรุนแรง ทาส ชนชั้นกดขี่ พลังอนิเมะ ลมปราณ นอกจักรวาล หรือบรรยากาศผู้ใหญ่ 18+ ให้จัดวางเป็นโครงสร้างโลกจริงทันที (ภายใต้กรอบความเหมาะสมของผู้ใหญ่ที่ยินยอม)
-2. ตั้งค่า "unboundCreativity": true เพื่อเปิดทางให้เรื่องขยายสเกลและผสมพลังได้ไม่จำกัดตลอดทั้งเกม
+1. ห้ามปิดกั้นหรือเปลี่ยนแนวที่ผู้เล่นขอ — ผสมผสาน Isekai, Dark Fantasy, Fantasy, Harem, Medieval และแนวอื่นให้กลมกลืนอย่างมีเหตุผลเชิงโครงสร้างโลก
+2. ตั้งค่า "unboundCreativity": true และเปิดทางให้อำนาจ ธุรกิจ อาณาจักร การเมือง และความสัมพันธ์เชื่อมถึงกัน
 3. เขียนฉากเปิดเรื่องภาษาไทย 2-3 ย่อหน้า ใช้ *...* บรรยาย และ "..." สำหรับคำพูด โดยให้เหตุการณ์เชื่อมต่อทันทีจากสิ่งที่ผู้เล่นเล่า
 
 ตอบเป็น JSON เท่านั้น:
@@ -938,13 +1119,13 @@ ${buildDialogueDirectives(settings, effectiveAdult.enabled, effectiveAdult)}
     "startingLocationPool": ["สถานที่ 1", "สถานที่ 2", "สถานที่ 3", "สถานที่ 4"],
     "openingHookPool": ["ปมเหตุการณ์ 1", "ปมเหตุการณ์ 2", "ปมเหตุการณ์ 3", "ปมเหตุการณ์ 4"],
     "initialObjective": "เป้าหมายแรกที่ท้าทายและสมจริง",
-    "initialItems": ["ไอเทมติดตัว 1", "ไอเทมติดตัว 2", "ไอเทมติดตัว 3"],
+    "initialItems": ["ไอเทม 1", "ไอเทม 2", "ไอเทม 3"],
     "protagonist": {
       "name": "${proNameHint || 'ชื่อตัวเอก'}",
       "gender": "${proGenderHint || 'ชาย|หญิง|ไม่ระบุ'}",
       "raceName": "เผ่าพันธุ์ที่ตรงกับเรื่อง",
-      "role": "สถานะ/สายพลัง/อาชีพเริ่มต้นตามที่ผู้เล่นเล่า (เช่น ทาสหลบหนี, จอมยุทธ์, จอมเวท, นักเดินทางนอกพิภพ)",
-      "appearance": "รูปลักษณ์และเครื่องแต่งกายที่เข้ากับบทบาทและบรรยากาศ",
+      "role": "สถานะ/สายพลัง/อาชีพเริ่มต้นตามที่ผู้เล่นเล่า",
+      "appearance": "รูปลักษณ์และเครื่องแต่งกายที่เข้ากับเพศ บทบาท และบรรยากาศ",
       "persona": "รอการก่อตัวจากการตัดสินใจของคุณในเรื่อง",
       "voiceTone": "เลือก 1 ค่า: tsundere|kuudere|genki|ojousama|ara_ara|stoic|playful|melancholic|dramatic|neutral"
     },
@@ -985,9 +1166,20 @@ ${buildDialogueDirectives(settings, effectiveAdult.enabled, effectiveAdult)}
       }
 
       const rawPro = (rawWorld.protagonist || {}) as Record<string, unknown>;
+      const resolvedProGender = normalizeGenderOption(proGenderHint || String(rawPro.gender || 'ไม่ระบุ'));
       const resolvedProTone = VOICE_TONE_DIRECTIVES[String(rawPro.voiceTone || '').toLowerCase()]
         ? String(rawPro.voiceTone).toLowerCase()
         : 'neutral';
+      const resolvedProPortrait =
+        proPortraitUrl && isPortraitCompatibleWithGender(proPortraitUrl, resolvedProGender)
+          ? proPortraitUrl
+          : resolveCharacterAnimePortrait({
+              name: proNameHint || String(rawPro.name || 'ผู้กำหนดชะตา'),
+              gender: resolvedProGender,
+              role: String(rawPro.role || ''),
+              appearance: String(rawPro.appearance || ''),
+              genre: String(rawWorld.genre || ''),
+            });
 
       let resolvedComp: Record<string, unknown> | null = null;
       if (
@@ -996,10 +1188,19 @@ ${buildDialogueDirectives(settings, effectiveAdult.enabled, effectiveAdult)}
         typeof rawWorld.companion === 'object'
       ) {
         const rc = rawWorld.companion as Record<string, unknown>;
+        const compGender = normalizeGenderOption(String(rc.gender || 'ไม่ระบุ'));
         resolvedComp = {
           ...rc,
           name: String(rc.name || 'พันธมิตรนิรนาม'),
-          gender: String(rc.gender || 'ไม่ระบุ'),
+          gender: compGender,
+          portraitUrl: resolveCharacterAnimePortrait({
+            name: String(rc.name || 'พันธมิตรนิรนาม'),
+            gender: compGender,
+            role: String(rc.role || ''),
+            appearance: String(rc.appearance || ''),
+            genre: String(rawWorld.genre || ''),
+            excludeUrls: [resolvedProPortrait],
+          }),
           voiceTone: VOICE_TONE_DIRECTIVES[String(rc.voiceTone || '').toLowerCase()]
             ? String(rc.voiceTone).toLowerCase()
             : 'neutral',
@@ -1026,14 +1227,18 @@ ${buildDialogueDirectives(settings, effectiveAdult.enabled, effectiveAdult)}
         worldScale: rawWorld.worldScale || worldScale,
         outerWorldConcept: rawWorld.outerWorldConcept || outerWorldConcept || undefined,
         powerTags: powerSystems.length > 0 ? powerSystems : undefined,
+        powerSpecs: powerSpecs.length > 0 ? powerSpecs : undefined,
         toneTags: genres.length > 0 ? genres : undefined,
+        sovereignPreset,
+        genreCohesion: cohesion,
         coverKey: ALLOWED_SCENE_KEYS.has(String(rawWorld.coverKey))
           ? rawWorld.coverKey
           : 'mystic_shrine',
         protagonist: {
           ...rawPro,
           name: proNameHint || String(rawPro.name || 'ผู้กำหนดชะตา'),
-          gender: proGenderHint || String(rawPro.gender || 'ไม่ระบุ'),
+          gender: resolvedProGender,
+          portraitUrl: resolvedProPortrait,
           persona: 'รอการก่อตัวจากการตัดสินใจของคุณในเรื่อง',
           voiceTone: resolvedProTone,
         },
@@ -1102,7 +1307,17 @@ ${buildDialogueDirectives(settings, effectiveAdult.enabled, effectiveAdult)}
       const powerTags = Array.isArray(world.powerTags)
         ? world.powerTags.map((p) => String(p).trim()).filter(Boolean)
         : [];
-      const powerSummary = buildCrossPowerSummary(powerTags);
+      const powerSpecs = Array.isArray(world.powerSpecs)
+        ? (world.powerSpecs as CustomPowerSpec[])
+        : [];
+      const powerSynergyPrompt = buildPowerSynergyDirectorBlock({
+        powerTags,
+        powerSpecs,
+        powerSystem: String(world.powerSystem || ''),
+        genre: String(world.genre || ''),
+        toneTags: Array.isArray(world.toneTags) ? (world.toneTags as string[]) : [],
+        worldScale: world.worldScale as WorldScale | undefined,
+      });
       const haremConfig = normalizeHaremConfig(
         world.haremConfig as Record<string, unknown> | undefined,
         Boolean((world.haremConfig as Record<string, unknown> | undefined)?.enabled),
@@ -1114,17 +1329,17 @@ ${buildDialogueDirectives(settings, effectiveAdult.enabled, effectiveAdult)}
 ข้อมูลและอัตลักษณ์เฉพาะตัวของจักรวาลนี้:
 - ชื่อโลก: ${world.title}
 - แนวเรื่อง: ${world.genre || 'Anime RPG'}
-- สเกลโลก: ${getWorldScaleLabelThai(world.worldScale as 'local' | 'kingdom' | 'planetary' | 'cosmic' | 'multiverse' | undefined)}
+- สเกลโลก: ${getWorldScaleLabelThai(world.worldScale as WorldScale | undefined)}
 ${world.universePrompt ? `- อัตลักษณ์และน้ำเสียงเฉพาะของจักรวาล: ${world.universePrompt}` : ''}
 ${world.outerWorldConcept ? `- สิ่งที่อยู่นอกโลก/เบื้องหลังมิติ: ${world.outerWorldConcept}` : ''}
 - กฎของโลก: ${world.worldRules || 'ยึดความสมเหตุสมผลตามธีมโลก'}
 - ${unboundCreativity ? 'แนวทางอิสระไร้กรอบ (สามารถพลิกแพลงเหตุการณ์หรือเชื่อมโยงมิติภายนอกได้อย่างสร้างสรรค์)' : 'กรอบบรรยากาศของโลก'}: ${world.worldBoundaries || world.worldRules || world.genre}
-- ระบบพลัง: ${world.powerSystem || 'ตามบริบทของโลก'}${powerTags.length > 0 ? ` | ผสานศาสตร์: ${powerSummary.synergyLabel}` : ''}
+- ระบบพลัง: ${powerSynergyPrompt}
 ${haremConfig.enabled ? `- โหมดฮาเร็มเปิดอยู่ (โทน ${haremConfig.tone}): เริ่มเรื่องตามสถานะปัจจุบันอย่างเป็นธรรมชาติแล้วค่อยต่อยอดพบสมาชิกใหม่ระหว่างเรื่อง` : ''}
 
-ตัวเอก (ผู้เล่น):
+ตัวเอก (ผู้เล่น) — ต้องใช้เพศและสรรพนามให้ตรงกัน 100%:
 - ชื่อ: ${pro.name || 'ตัวเอก'}
-- เพศ: ${pro.gender || 'ไม่ระบุ'}
+- เพศ: ${normalizeGenderOption(String(pro.gender || 'ไม่ระบุ'))}
 - บทบาท: ${pro.role || 'ผู้เริ่มต้นเส้นทาง'}
 - รูปลักษณ์: ${pro.appearance || 'ตามเนื้อเรื่อง'}
 - โทนเสียง/สไตล์การพูด: ${getVoiceToneDirective(pro.voiceTone)}
@@ -1368,7 +1583,11 @@ ${buildDialogueDirectives(settings, effectiveAdult.enabled, effectiveAdult)}
 
           if (!response.ok || !response.body) {
             const errText = await response.text().catch(() => '');
-            throw new Error(`HTTP ${response.status}: ${errText.slice(0, 500)}`);
+            const retryHeaderMs = parseRetryAfterHeaderValue(response.headers.get('retry-after'));
+            throw attachRetryAfterHint(
+              new Error(`HTTP ${response.status}: ${errText.slice(0, 500)}`),
+              retryHeaderMs,
+            );
           }
 
           const reader = response.body.getReader();
@@ -1426,6 +1645,8 @@ ${buildDialogueDirectives(settings, effectiveAdult.enabled, effectiveAdult)}
         }
 
         const engineLabel = buildEngineLabel(attempt.provider, attempt.model);
+        resetProviderStrike(attempt.provider);
+        resetModelStrike(attempt.model);
         sendSse('done', {
           turnResult: finalizeTurnResult(parsed, engineLabel),
           provider: attempt.provider,
@@ -1531,7 +1752,7 @@ ${buildDialogueDirectives(settings, effectiveAdult.enabled, effectiveAdult)}
         if (!res.writableEnded) res.end();
         return;
       }
-      const payload = resolveApiErrorPayload(err);
+      const payload = buildSynchronizedErrorPayload(err);
       if (KEY_CONFIGURATION_NOTICE_CODES.has(payload.code)) {
         console.warn('[Novus Luminum Stream Notice]', payload.code, payload.detail || payload.error);
       } else {
@@ -1737,13 +1958,84 @@ ${sourceLines}
     return svg;
   }
 
-  // Zero-cost portrait endpoint: delegates to curated high-res anime portraits without invoking paid image models
-  app.post('/api/gemini/portrait', (_req, res) => {
-    res.json({
-      imageUrl: null,
-      fallbackRequired: true,
-      provider: 'curated-anime',
-    });
+  // Overflow AI anime portrait generation using gemini-3.1-flash-lite-image with graceful curated fallback
+  app.post('/api/gemini/portrait', async (req, res) => {
+    const ac = createRequestAbortController(res);
+    try {
+      const apiKey = process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY;
+      if (!apiKey || !apiKey.trim()) {
+        return res.json({
+          imageUrl: null,
+          fallbackRequired: true,
+          provider: 'curated-anime',
+        });
+      }
+
+      const body = (req.body || {}) as Record<string, unknown>;
+      const name = String(body.name || 'Anime Character').trim().slice(0, 80);
+      const gender = normalizeGenderOption(typeof body.gender === 'string' ? body.gender : undefined);
+      const genderEng = gender === 'ชาย' ? 'male' : gender === 'หญิง' ? 'female' : 'androgynous';
+      const role = String(body.role || 'Original Character').trim().slice(0, 120);
+      const appearance = String(body.appearance || '').trim().slice(0, 220);
+      const mood = String(body.mood || 'calm').trim().slice(0, 60);
+      const genre = String(body.genre || 'Anime Fantasy').trim().slice(0, 120);
+      const isMature = Boolean(body.matureMode);
+
+      const prompt = [
+        `High quality modern Japanese anime character portrait illustration (3:4 chest-up framing, crisp cel-shaded lineart, luminous anime eyes, expressive lighting, dark studio atmospheric background).`,
+        `Character: ${name}, gender presentation strictly ${genderEng}, role: ${role}.`,
+        appearance ? `Visual details: ${appearance}.` : '',
+        `Expression/mood: ${mood}. Setting genre: ${genre}.`,
+        isMature ? 'Tasteful mature dark-fantasy lighting, non-explicit.' : 'Safe for work.',
+        `No text, no watermarks, no speech bubbles, single character centered.`,
+      ]
+        .filter(Boolean)
+        .join(' ');
+
+      const ai = getAiClient();
+      const response = await withTimeoutAndAbort(
+        (signal) =>
+          ai.models.generateContent({
+            model: 'gemini-3.1-flash-lite-image',
+            contents: prompt,
+            config: {
+              abortSignal: signal,
+              imageConfig: {
+                aspectRatio: '3:4',
+              },
+            },
+          }),
+        20000,
+        ac.signal,
+        'GEMINI_PORTRAIT_TIMEOUT',
+      );
+
+      const parts = response.candidates?.[0]?.content?.parts || [];
+      const imgPart = parts.find(
+        (p) => Boolean(p.inlineData?.data && p.inlineData?.mimeType?.startsWith('image/')),
+      );
+
+      if (imgPart?.inlineData?.data && imgPart.inlineData.mimeType) {
+        return res.json({
+          imageUrl: `data:${imgPart.inlineData.mimeType};base64,${imgPart.inlineData.data}`,
+          fallbackRequired: false,
+          provider: 'gemini-3.1-flash-lite-image',
+        });
+      }
+
+      return res.json({
+        imageUrl: null,
+        fallbackRequired: true,
+        provider: 'curated-anime',
+      });
+    } catch {
+      if (ac.signal.aborted) return;
+      return res.json({
+        imageUrl: null,
+        fallbackRequired: true,
+        provider: 'curated-anime',
+      });
+    }
   });
 
   app.post('/api/gemini/scene-cg', async (req, res) => {

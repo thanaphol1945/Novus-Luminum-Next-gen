@@ -10,6 +10,8 @@ import {
   isModelUnavailableError,
   isQuotaExhaustedError,
   isTransientAiError,
+  parseRetryAfterHeaderValue,
+  parseRetryAfterMs,
   resolveApiErrorPayload,
 } from './aiErrorUtils';
 
@@ -144,4 +146,26 @@ test('FREE_TIER_UNAVAILABLE 403 error maps to FREE_TIER_UNAVAILABLE and marks ke
   const blockedPayload = resolveApiErrorPayload(new Error('GEMINI_FREE_TIER_UNAVAILABLE'));
   assert.equal(blockedPayload.status, 403);
   assert.equal(blockedPayload.code, 'FREE_TIER_UNAVAILABLE');
+});
+
+test('parseRetryAfterMs and parseRetryAfterHeaderValue clamp hints and propagate cooldownUntil', () => {
+  assert.equal(parseRetryAfterHeaderValue('18'), 18_000);
+  assert.equal(parseRetryAfterHeaderValue('1'), 4_000); // clamped to MIN_RETRY_AFTER_MS
+  assert.equal(parseRetryAfterHeaderValue('999'), 180_000); // clamped to MAX_RETRY_AFTER_MS
+
+  assert.equal(
+    parseRetryAfterMs(new Error('Please retry in 14.5s due to RPM quota')),
+    14_500,
+  );
+  assert.equal(
+    parseRetryAfterMs(new Error('{"details":[{"retryDelay":"22s"}]}')),
+    22_000,
+  );
+
+  const payload = resolveApiErrorPayload(new Error('ALL_PROVIDERS_COOLDOWN'), {
+    retryAfterMs: 12_000,
+    now: 100_000,
+  });
+  assert.equal(payload.retryAfterMs, 12_000);
+  assert.equal(payload.cooldownUntil, 112_000);
 });

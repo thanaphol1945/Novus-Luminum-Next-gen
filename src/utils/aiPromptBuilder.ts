@@ -6,7 +6,15 @@ import {
 } from './adultContent.ts';
 import { buildPowerSynergyDirectorBlock } from './genrePowerEncyclopedia.ts';
 import { buildHaremDirectorBlock } from './haremEngine.ts';
-import type { AdultContentProfile, WorldScale } from '../types.ts';
+import { buildSovereignDirectorBlock } from './sovereign/sovereignEngine.ts';
+import { buildCoherenceDirectorBlock } from './coherence/worldCoherenceEngine.ts';
+import { normalizeGenderOption } from './voiceTone.ts';
+import type {
+  AdultContentProfile,
+  CustomPowerSpec,
+  GenreCohesionResult,
+  WorldScale,
+} from '../types.ts';
 
 export const ALLOWED_SCENE_KEYS = new Set([
   'isekai_plaza',
@@ -120,6 +128,9 @@ const SHARED_STATE_JSON_SCHEMA = `{
   "skillMasteryGains": [],
   "economyDeltas": null,
   "politicsDeltas": null,
+  "kingdomDeltas": null,
+  "businessUpdates": [],
+  "marriageUpdates": [],
   "newSubLocations": [],
   "achievementUnlocked": null,
   "dungeonMindTrigger": null,
@@ -204,13 +215,23 @@ export function buildTurnPromptContext(body: Record<string, unknown>): TurnPromp
   const universePrompt = truncateText(world.universePrompt || '', 260);
   const unboundCreativity = Boolean(world.unboundCreativity || world.isStorytellerBlank);
   const powerTags = Array.isArray(world.powerTags) ? (world.powerTags as string[]) : [];
+  const powerSpecs = Array.isArray(world.powerSpecs) ? (world.powerSpecs as CustomPowerSpec[]) : [];
+  const toneTags = Array.isArray(world.toneTags) ? (world.toneTags as string[]) : [];
+  const genreCohesion = (world.genreCohesion || undefined) as GenreCohesionResult | undefined;
   const powerSynergyBlock = buildPowerSynergyDirectorBlock(
     {
       powerTags,
+      powerSpecs,
       powerSystem: String(world.powerSystem || ''),
+      genre: String(world.genre || ''),
+      toneTags,
+      worldScale: world.worldScale as WorldScale | undefined,
+      genreCohesion,
     },
     Array.isArray(rpg.skills) ? (rpg.skills as Array<{ id: string; name: string; mpCost: number; description: string; powerOrigin?: string; isCrossDiscipline?: boolean }>) : [],
   );
+  const sovereignBlock = buildSovereignDirectorBlock(session as never);
+  const coherenceBlock = buildCoherenceDirectorBlock(session as never);
   const haremDirectorBlock = buildHaremDirectorBlock({
     cast: cast as never,
     harem: session.harem as never,
@@ -458,6 +479,11 @@ ${unboundCreativity ? '- โหมดอิสระไร้กรอบ (Unbou
 - RPG & Power Synergy:
 ${powerSynergyBlock}
   * หากผู้เล่นคิดค้นหรือปลุกสกิลใหม่/ผสานศาสตร์พลังข้ามสาย ให้ส่ง rpgDelta.newSkill:{name,mpCost,description,powerOrigin,isCrossDiscipline:true}
+${sovereignBlock}
+${coherenceBlock}
+- ความสอดคล้องเพศและตัวตนตัวละคร (Character Identity & Gender Lock):
+  * ห้ามสลับเพศหรือใช้สรรพนามผิดเพศกับตัวละคร (ตัวเอกเพศ "${String(pro.gender || 'ไม่ระบุ')}", คู่บทบาททั้งหมดต้องคงเพศตามที่กำหนดไว้เสมอ)
+  * ทุกตัวละครใหม่ใน newCharacters ต้องระบุ gender เป็น "ชาย" | "หญิง" | "ไม่ระบุ" ให้ตรงกับลักษณะและบทบาทในฉากเสมอ
 - NPC ใหม่: ส่ง newCharacters พร้อม hidden profile ครบ (raceName,stats,skills,personalityTraits,backstory,secret,initialEmotion,stance,voiceTone) และ initialKnownFields:["name","appearance"] แล้วเปิดเผยเพิ่มผ่าน npcKnowledgeReveals ตามความสัมพันธ์/บทสนทนา${haremDirectorBlock ? `\n${haremDirectorBlock}` : ''}
 - เผ่าพันธุ์ (discoveredRaces): เมื่อได้ยินเรื่อง อ่านตำรา หรือพบเจอ ให้ส่งพร้อม discoverySource:"heard_rumor"|"read_book"|"encounter"|"lore_study"
 - เควส (rpgDelta.questUpdates): category "personal"|"npc_request"|"world_event", description, giverNpcName, addMilestones, completeMilestones, rewardSummary, updateNote, status
@@ -589,6 +615,7 @@ export function sanitizeServerTurnResult(
       return {
         ...ch,
         name: coerceToText(ch.name),
+        gender: normalizeGenderOption(typeof ch.gender === 'string' ? ch.gender : undefined),
         role: coerceToText(ch.role),
         appearance: coerceToText(ch.appearance),
         mood: coerceToText(ch.mood),
@@ -596,6 +623,64 @@ export function sanitizeServerTurnResult(
           ch.personalityTraits !== undefined ? coerceToStringArray(ch.personalityTraits) : undefined,
       };
     });
+  }
+
+  if (parsed.protagonistUpdate && typeof parsed.protagonistUpdate === 'object') {
+    const pu = parsed.protagonistUpdate as Record<string, unknown>;
+    out.protagonistUpdate = {
+      ...pu,
+      ...(pu.gender !== undefined
+        ? { gender: normalizeGenderOption(String(pu.gender)) }
+        : {}),
+      ...(pu.appearance !== undefined ? { appearance: coerceToText(pu.appearance) } : {}),
+    };
+  }
+
+  if (parsed.kingdomDeltas && typeof parsed.kingdomDeltas === 'object') {
+    const kd = parsed.kingdomDeltas as Record<string, unknown>;
+    out.kingdomDeltas = {
+      prosperityDelta: toSafeInt(kd.prosperityDelta, 0),
+      militaryDelta: toSafeInt(kd.militaryDelta, 0),
+      publicOrderDelta: toSafeInt(kd.publicOrderDelta, 0),
+      royalLegitimacyDelta: toSafeInt(kd.royalLegitimacyDelta, 0),
+      treasuryDelta: toSafeInt(kd.treasuryDelta, 0),
+      ...(kd.sovereignRank ? { sovereignRank: coerceToText(kd.sovereignRank) } : {}),
+      ...(kd.realmName ? { realmName: coerceToText(kd.realmName) } : {}),
+    };
+  }
+
+  if (Array.isArray(parsed.businessUpdates)) {
+    out.businessUpdates = parsed.businessUpdates
+      .filter((b): b is Record<string, unknown> => Boolean(b && typeof b === 'object'))
+      .map((b) => ({
+        name: coerceToText(b.name),
+        sector: coerceToText(b.sector) || 'guild_tavern',
+        locationName: b.locationName ? coerceToText(b.locationName) : undefined,
+        incomeDelta: toSafeInt(b.incomeDelta, 0),
+        levelDelta: toSafeInt(b.levelDelta, 0),
+        status: ['active', 'booming', 'strained', 'suspended'].includes(String(b.status))
+          ? String(b.status)
+          : undefined,
+        note: b.note ? coerceToText(b.note) : undefined,
+      }))
+      .filter((b) => b.name.length > 0);
+  }
+
+  if (Array.isArray(parsed.marriageUpdates)) {
+    out.marriageUpdates = parsed.marriageUpdates
+      .filter((m): m is Record<string, unknown> => Boolean(m && typeof m === 'object'))
+      .map((m) => ({
+        partnerName: coerceToText(m.partnerName),
+        partnerGender: m.partnerGender ? normalizeGenderOption(String(m.partnerGender)) : undefined,
+        houseOrFactionName: coerceToText(m.houseOrFactionName) || 'ตระกูลขุนนางพันธมิตร',
+        status: ['proposed', 'betrothed', 'married', 'dissolved'].includes(String(m.status))
+          ? String(m.status)
+          : 'proposed',
+        allianceTerms: m.allianceTerms ? coerceToText(m.allianceTerms) : undefined,
+        dowryOrTribute: toSafeInt(m.dowryOrTribute, 250),
+        note: m.note ? coerceToText(m.note) : undefined,
+      }))
+      .filter((m) => m.partnerName.length > 0);
   }
 
   if (parsed.rpgDelta && typeof parsed.rpgDelta === 'object') {

@@ -29,6 +29,7 @@ import {
   computeRouteHazardRating,
   normalizeNodeExplorationState,
 } from '../utils/map/travelEncounterEngine';
+import { resolveSessionCoherence } from '../utils/coherence/worldCoherenceEngine';
 import type {
   CitySubLocation,
   MapIconKey,
@@ -625,7 +626,7 @@ export const WorldMapAtlas: React.FC<WorldMapAtlasProps> = ({
                   <p className="text-xs text-slate-300 leading-relaxed flex-1">
                     {selectedNode.description || 'ยังไม่มีบันทึกภูมิประเทศโดยละเอียด'}
                   </p>
-                  {onClaimOutpost && (
+                  {resolveSessionCoherence(session).canClaimOutpost && onClaimOutpost && (
                     <button
                       type="button"
                       disabled={session.stronghold?.outpostNodeId === selectedNode.id}
@@ -633,8 +634,8 @@ export const WorldMapAtlas: React.FC<WorldMapAtlasProps> = ({
                       className="rounded-lg border border-amber-400/35 bg-amber-500/15 hover:bg-amber-500/25 px-2.5 py-1.5 text-[11px] font-medium text-amber-200 whitespace-nowrap shrink-0 disabled:opacity-50"
                     >
                       {session.stronghold?.outpostNodeId === selectedNode.id
-                        ? 'ฐานที่มั่นหลักอยู่ที่นี่'
-                        : 'ตั้งฐานที่มั่นที่นี่'}
+                        ? resolveSessionCoherence(session).labels.strongholdClaimedLabel
+                        : resolveSessionCoherence(session).labels.strongholdClaimLabel}
                     </button>
                   )}
                 </div>

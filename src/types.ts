@@ -115,15 +115,52 @@ export interface HaremState {
   recentJealousyNote?: string;
 }
 
+export type StorytellerStarterTemplateId =
+  | 'isekai_dark_sovereign'
+  | 'medieval_merchant_baron'
+  | 'fallen_noble_marriage'
+  | 'crimson_harem_warlord'
+  | 'sandbox_freeform';
+
+export type SovereignStartingPreset =
+  | 'wanderer'
+  | 'merchant_founder'
+  | 'noble_house'
+  | 'secret_realm';
+
+export interface CustomPowerSpec {
+  id: string;
+  encyclopediaId?: string;
+  name: string;
+  category?: PowerCategoryId;
+  description: string;
+  originOrActivation?: string;
+  limitationOrCost?: string;
+}
+
+export interface GenreCohesionResult {
+  genres: string[];
+  harmonizedSummary: string;
+  worldLawAnchor: string;
+  socialHierarchyRule: string;
+  powerInteractionRule: string;
+  recommendedToneBalance: string;
+  aiDirectorBlock: string;
+}
+
 export interface StorytellerGenesisInput {
   promptText: string;
   genres: string[];
   worldScale: WorldScale;
   outerWorldConcept: string;
   powerSystems: string[];
+  powerSpecs?: CustomPowerSpec[];
+  templateId?: StorytellerStarterTemplateId;
+  sovereignPreset?: SovereignStartingPreset;
   adultProfile: AdultContentProfile;
   protagonistName?: string;
   protagonistGender?: GenderOption;
+  protagonistPortraitUrl?: string;
   companionMode: 'auto' | 'solo' | 'companion';
   companionNote?: string;
   haremEnabled?: boolean;
@@ -383,6 +420,9 @@ export interface WorldConfig {
   outerWorldConcept?: string;
   universePrompt?: string;
   powerTags?: string[];
+  powerSpecs?: CustomPowerSpec[];
+  sovereignPreset?: SovereignStartingPreset;
+  genreCohesion?: GenreCohesionResult;
   unboundCreativity?: boolean;
   startingLocationPool?: string[];
   openingHookPool?: string[];
@@ -541,6 +581,8 @@ export interface CastMember {
   secret?: string;
   voiceTone?: VoiceToneId;
   portraitUrl?: string;
+  pendingAiPortrait?: boolean;
+  portraitSeed?: string;
   portraitManifest?: PortraitManifest;
   animationProfileId?: PortraitProfileId;
   stats?: RpgStats;
@@ -639,7 +681,12 @@ export type StoryDomainEventType =
   | 'case_solved'
   | 'npc_drama_resolved'
   | 'travel_encounter_resolved'
-  | 'fog_cleared';
+  | 'fog_cleared'
+  | 'business_established'
+  | 'political_marriage_proposed'
+  | 'political_marriage_finalized'
+  | 'kingdom_decree_enacted'
+  | 'kingdom_developed';
 
 export interface StoryDomainEvent {
   id: string;
@@ -656,7 +703,8 @@ export interface StoryDomainEvent {
     | 'crafting'
     | 'base'
     | 'investigation'
-    | 'npc_drama';
+    | 'npc_drama'
+    | 'sovereign';
   turn: number;
   summary: string;
   payload: Record<string, unknown>;
@@ -1099,6 +1147,12 @@ export interface TacticalCombatState {
   round: number;
   selectedSkillIds: string[];
   enemy: TacticalEnemyState | null;
+  encounterId?: string;
+  encounterSource?: 'ai_scene' | 'travel_ambush' | 'story_crisis';
+  combatRewardsTurn?: number;
+  encountersResolvedThisTurn?: number;
+  lastVictoryTurn?: number;
+  rewardEligible?: boolean;
   lastClashSummary?: string;
   lastComboName?: string;
   totalDamageDealt: number;
@@ -1222,6 +1276,83 @@ export interface AchievementPerk {
   requiredCategoryCount: number;
 }
 
+export type BusinessSectorId =
+  | 'guild_tavern'
+  | 'alchemy_lab'
+  | 'merchant_caravan'
+  | 'arcane_forge'
+  | 'noble_estate'
+  | 'shadow_network';
+
+export interface BusinessVenture {
+  id: string;
+  name: string;
+  sector: BusinessSectorId;
+  locationName: string;
+  level: number;
+  upkeepPerTurn: number;
+  incomePerTurn: number;
+  riskLevel: number; // 0-100
+  status: 'active' | 'strained' | 'booming';
+  managerNpcName?: string;
+  foundedTurn: number;
+  notes?: string;
+}
+
+export type PoliticalMarriageStatus = 'proposed' | 'negotiating' | 'betrothed' | 'married' | 'dissolved';
+
+export interface PoliticalMarriageContract {
+  id: string;
+  partnerName: string;
+  partnerCastId?: string;
+  partnerGender: GenderOption;
+  houseOrFactionName: string;
+  factionId?: string;
+  status: PoliticalMarriageStatus;
+  allianceTerms: string;
+  dowryOrTribute: number;
+  legitimacyGain: number;
+  formedAtTurn: number;
+  isPrimarySpouse?: boolean;
+  notes?: string;
+}
+
+export type KingdomDistrictType =
+  | 'citadel_wall'
+  | 'trade_market'
+  | 'mage_academy'
+  | 'royal_barracks'
+  | 'granary_farmland';
+
+export interface KingdomDecreeEntry {
+  id: string;
+  title: string;
+  summary: string;
+  enactedTurn: number;
+  taxStanceImpact?: number;
+  prosperityImpact?: number;
+  orderImpact?: number;
+}
+
+export interface KingdomState {
+  realmName: string;
+  sovereignRank: string;
+  prosperity: number; // 0-100
+  military: number; // 0-100
+  publicOrder: number; // 0-100
+  royalLegitimacy: number; // 0-100
+  treasury: number;
+  taxRatePercent: number;
+  districts: Array<{
+    id: string;
+    type: KingdomDistrictType;
+    name: string;
+    level: number;
+    effectSummary: string;
+  }>;
+  activeDecrees: KingdomDecreeEntry[];
+}
+
 export interface TurnSnapshot {
   id: string;
   messageIndex: number;
@@ -1250,6 +1381,9 @@ export interface TurnSnapshot {
   map: WorldMapState;
   economy?: EconomyState;
   politics?: PoliticsState;
+  kingdom?: KingdomState;
+  ventures?: BusinessVenture[];
+  marriages?: PoliticalMarriageContract[];
   achievements?: AchievementEntry[];
   affinityHistory?: AffinityLogEntry[];
   worldClock?: WorldClockState;
@@ -1321,6 +1455,9 @@ export interface SessionState {
   achievements: AchievementEntry[];
   economy?: EconomyState;
   politics?: PoliticsState;
+  kingdom?: KingdomState;
+  ventures?: BusinessVenture[];
+  marriages?: PoliticalMarriageContract[];
   lorebook: LoreEntry[];
   rpg: RpgState;
   map: WorldMapState;
@@ -1453,6 +1590,8 @@ export interface TurnResult {
   protagonistUpdate?: {
     role?: string;
     persona?: string;
+    gender?: GenderOption;
+    appearance?: string;
   } | null;
   protagonistTraitShifts?: Array<{
     label: string;
@@ -1691,6 +1830,34 @@ export interface TurnResult {
     statBonuses?: Partial<RpgStats>;
     description?: string;
   } | null;
+  kingdomDeltas?: {
+    prosperityDelta?: number;
+    militaryDelta?: number;
+    publicOrderDelta?: number;
+    royalLegitimacyDelta?: number;
+    treasuryDelta?: number;
+    sovereignRank?: string;
+    realmName?: string;
+    note?: string;
+  } | null;
+  businessUpdates?: Array<{
+    name: string;
+    sector?: BusinessSectorId;
+    locationName?: string;
+    levelDelta?: number;
+    incomeDelta?: number;
+    status?: BusinessVenture['status'];
+    note?: string;
+  }>;
+  marriageUpdates?: Array<{
+    partnerName: string;
+    partnerGender?: GenderOption;
+    houseOrFactionName?: string;
+    status: PoliticalMarriageStatus;
+    allianceTerms?: string;
+    dowryOrTribute?: number;
+    note?: string;
+  }>;
   suggestedActions: SuggestedActionInput[];
   engineLabel: string;
 }
@@ -1728,4 +1895,21 @@ export interface MangaPanel {
   speaker?: string;
   sfx?: string;
   emotion: EmotionKey;
+}
+
+export type AiRequestPriority = 'story' | 'interactive' | 'background';
+
+export type AiCircuitState = 'closed' | 'open' | 'half_open';
+
+export interface PendingTurnAction {
+  id: string;
+  sessionId: string;
+  userInput: string;
+  mode: 'ic' | 'ooc';
+  rerollPrevious?: string;
+  createdAt: string;
+  lastErrorCode?: string;
+  lastErrorMessage?: string;
+  retryCount: number;
+  status: 'queued' | 'retrying' | 'awaiting_user';
 }

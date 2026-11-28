@@ -11,15 +11,18 @@ import {
   filterDiscoveredChatModels,
   getConfiguredProviders,
   getGeminiQuotaCooldownInfo,
+  getMinimumActiveCooldownInfo,
   getProviderStatuses,
   isGeminiQuotaCooldownActive,
   isGeminiTemporarilyBlocked,
   isProviderCooldownActive,
+  markAdaptiveProviderCooldown,
   markGeminiKeyBlocked,
   markGeminiQuotaCooldown,
   markModelCooldown,
   markProviderCooldown,
   markProviderKeyBlocked,
+  resetProviderStrike,
   resolveEmptyAttemptsErrorCode,
   resolveFreeAiMode,
   resolveFreeModel,
@@ -216,6 +219,38 @@ test('resolveEmptyAttemptsErrorCode distinguishes FREE_TIER_UNAVAILABLE key bloc
     ]),
     ['openrouter/free', 'deepseek/deepseek-chat-v3-0324:free'],
   );
+
+  clearAllProviderCooldowns();
+});
+
+test('adaptive provider strike schedule escalates short cooldowns cleanly and computes minimum active cooldown', () => {
+  clearAllProviderCooldowns();
+  const env = {
+    GEMINI_API_KEY: 'AIzaTest_1234567890',
+    GROQ_API_KEY: 'gsk_test_1234567890',
+  };
+
+  const d1 = markAdaptiveProviderCooldown('gemini', 'RATE_LIMIT', undefined, 1_000);
+  const d2 = markAdaptiveProviderCooldown('gemini', 'RATE_LIMIT', undefined, 2_000);
+  const d3 = markAdaptiveProviderCooldown('gemini', 'RATE_LIMIT', undefined, 3_000);
+  assert.equal(d1, 12_000);
+  assert.equal(d2, 30_000);
+  assert.equal(d3, 75_000);
+
+  // Still ready because Groq is not cooled
+  assert.equal(getMinimumActiveCooldownInfo('auto', env, 4_000).active, false);
+
+  // Cool Groq with a shorter explicit hint -> minimum remaining across all cooled providers is Groq's 14s
+  const groqDur = markAdaptiveProviderCooldown('groq', 'RATE_LIMIT', 14_000, 4_000);
+  assert.equal(groqDur, 14_000);
+  const minInfo = getMinimumActiveCooldownInfo('auto', env, 4_000);
+  assert.equal(minInfo.active, true);
+  assert.equal(minInfo.minRemainingMs, 14_000);
+
+  // Reset strike resets back to first 12s tier on next failure
+  resetProviderStrike('gemini');
+  const dAfterReset = markAdaptiveProviderCooldown('gemini', 'RATE_LIMIT', undefined, 5_000);
+  assert.equal(dAfterReset, 12_000);
 
   clearAllProviderCooldowns();
 });

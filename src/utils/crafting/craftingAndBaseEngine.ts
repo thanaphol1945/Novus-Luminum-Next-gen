@@ -11,7 +11,17 @@ import type {
   WorldConfig,
 } from '../../types';
 import { computePerkModifiers } from '../achievements/perkEngine';
+import { resolveSessionCoherence } from '../coherence/worldCoherenceEngine';
 import { recalculateEconomyNetWorth } from '../simulationEngine';
+
+export function getCoherentFacilityName(
+  session: SessionState,
+  facilityId: BaseFacilityId,
+  fallbackName: string,
+): string {
+  const coherence = resolveSessionCoherence(session);
+  return coherence.labels.facilityNames[facilityId] || fallbackName;
+}
 
 export function buildInitialStronghold(
   nodes: MapNode[] = [],

@@ -2,7 +2,7 @@ import React, { useMemo, useState } from 'react';
 import {
   ChevronDown,
   ChevronUp,
-  RefreshCw,
+  LogOut,
   Shield,
   Sparkles,
   Swords,
@@ -22,7 +22,7 @@ interface TacticalCombatTrayProps {
   isBusy: boolean;
   onToggleSkill: (skillId: string) => void;
   onExecuteClash: (action: 'combo_strike' | 'break_guard' | 'defend_counter') => void;
-  onSpawnEnemy: () => void;
+  onFlee: () => void;
   onChangePartyRole: (memberId: string, role: PartyRole) => void;
   onInjectNarrative?: (summary: string) => void;
 }
@@ -40,12 +40,12 @@ export const TacticalCombatTray: React.FC<TacticalCombatTrayProps> = ({
   isBusy,
   onToggleSkill,
   onExecuteClash,
-  onSpawnEnemy,
+  onFlee,
   onChangePartyRole,
   onInjectNarrative,
 }) => {
   const tactical = session.tacticalState || buildInitialTacticalState(session);
-  const [expanded, setExpanded] = useState<boolean>(Boolean(tactical.active));
+  const [expanded, setExpanded] = useState<boolean>(true);
 
   const party = useMemo(
     () =>
@@ -62,13 +62,17 @@ export const TacticalCombatTray: React.FC<TacticalCombatTrayProps> = ({
   const combo = detectComboChain(selectedSkills, party);
   const enemy = tactical.enemy;
 
-  const enemyHpPct = enemy ? Math.max(0, Math.min(100, Math.round((enemy.hp / Math.max(1, enemy.maxHp)) * 100))) : 0;
-  const enemyGuardPct = enemy ? Math.max(0, Math.min(100, Math.round((enemy.guard / Math.max(1, enemy.maxGuard)) * 100))) : 0;
+  if (!tactical.active || !enemy) {
+    return null;
+  }
+
+  const enemyHpPct = Math.max(0, Math.min(100, Math.round((enemy.hp / Math.max(1, enemy.maxHp)) * 100)));
+  const enemyGuardPct = Math.max(0, Math.min(100, Math.round((enemy.guard / Math.max(1, enemy.maxGuard)) * 100)));
 
   return (
     <section
       data-testid="tactical-combat-tray"
-      className="rounded-2xl border border-white/10 bg-[var(--nl-surface)] p-4 space-y-3"
+      className="rounded-2xl border border-rose-400/25 bg-[var(--nl-surface)] p-4 space-y-3"
     >
       <div className="flex flex-wrap items-center justify-between gap-2">
         <button
@@ -86,7 +90,7 @@ export const TacticalCombatTray: React.FC<TacticalCombatTrayProps> = ({
         </button>
 
         <div className="flex flex-wrap items-center gap-3 text-xs font-mono tabular-nums text-slate-300">
-          <span>{enemy ? `${enemy.name} (${enemy.hp}/${enemy.maxHp} HP)` : 'พร้อมปะทะ'}</span>
+          <span>{`${enemy.name} (${enemy.hp}/${enemy.maxHp} HP)`}</span>
           <span aria-hidden="true" className="text-slate-600">·</span>
           <span className="text-emerald-300">ชนะ {tactical.victoriesCount || 0}</span>
           <span aria-hidden="true" className="text-slate-600">·</span>
@@ -99,25 +103,25 @@ export const TacticalCombatTray: React.FC<TacticalCombatTrayProps> = ({
           {/* Enemy & Party Formation Grid */}
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-3.5">
             {/* Enemy Card */}
-            {enemy && (
-              <div className="lg:col-span-7 rounded-xl bg-[var(--nl-bg)] border border-white/10 p-3.5 space-y-3">
-                <div className="flex flex-wrap items-start justify-between gap-2">
-                  <div>
-                    <div className="text-sm font-semibold text-white">{enemy.name}</div>
-                    <div className="text-[11px] text-slate-400 font-mono tabular-nums mt-0.5">
-                      ระดับ {enemy.archetype.toUpperCase()} · จุดอ่อน {enemy.weaknessStat.toUpperCase()} · ท่าต่อไป: {enemy.intentLabel}
-                    </div>
+            <div className="lg:col-span-7 rounded-xl bg-[var(--nl-bg)] border border-white/10 p-3.5 space-y-3">
+              <div className="flex flex-wrap items-start justify-between gap-2">
+                <div>
+                  <div className="text-sm font-semibold text-white">{enemy.name}</div>
+                  <div className="text-[11px] text-slate-400 font-mono tabular-nums mt-0.5">
+                    ระดับ {enemy.archetype.toUpperCase()} · จุดอ่อน {enemy.weaknessStat.toUpperCase()} · ท่าต่อไป: {enemy.intentLabel}
                   </div>
-                  <button
-                    type="button"
-                    disabled={isBusy}
-                    onClick={onSpawnEnemy}
-                    className="inline-flex items-center gap-1 rounded-lg border border-white/12 bg-white/5 px-2.5 py-1 text-[11px] font-medium text-slate-200 hover:bg-white/10 whitespace-nowrap shrink-0 disabled:opacity-40"
-                  >
-                    <RefreshCw className="w-3 h-3" />
-                    <span>สุ่มคู่ต่อสู้ใหม่</span>
-                  </button>
                 </div>
+                <button
+                  type="button"
+                  disabled={isBusy}
+                  onClick={onFlee}
+                  data-testid="tactical-flee-btn"
+                  className="inline-flex items-center gap-1 rounded-lg border border-white/12 bg-white/5 px-2.5 py-1 text-[11px] font-medium text-slate-200 hover:bg-white/10 whitespace-nowrap shrink-0 disabled:opacity-40"
+                >
+                  <LogOut className="w-3 h-3" />
+                  <span>ถอนตัวจากวงล้อม</span>
+                </button>
+              </div>
 
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   <div className="space-y-1">
@@ -152,12 +156,13 @@ export const TacticalCombatTray: React.FC<TacticalCombatTrayProps> = ({
                   <span>
                     พลังตัวละคร (Effective): STR {effective.stats.str} · AGI {effective.stats.agi} · INT {effective.stats.int} · CHA {effective.stats.cha}
                   </span>
-                  <span className="text-emerald-300">
-                    รางวัล +{enemy.rewardGold}G / +{enemy.rewardXp}XP
+                  <span className={tactical.rewardEligible === false ? 'text-amber-300' : 'text-emerald-300'}>
+                    {tactical.rewardEligible === false
+                      ? 'โควต้ารางวัลต่อเทิร์นเต็ม (เอาตัวรอด)'
+                      : `รางวัล +${enemy.rewardGold}G / +${enemy.rewardXp}XP`}
                   </span>
                 </div>
               </div>
-            )}
 
             {/* Party Formation Strip */}
             <div className="lg:col-span-5 rounded-xl bg-[var(--nl-bg)] border border-white/10 p-3.5 space-y-2.5">

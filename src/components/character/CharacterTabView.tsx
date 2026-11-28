@@ -4,13 +4,17 @@ import {
   CheckCircle2,
   Circle,
   Paintbrush,
+  Pencil,
+  Sparkles,
   Trash2,
   TrendingUp,
   Volume2,
 } from 'lucide-react';
+import { GENDER_OPTIONS } from '../../data/presets';
 import type {
   AppSettings,
   EquipmentSlot,
+  GenderOption,
   PartyRole,
   QuestCategory,
   RpgStats,
@@ -25,7 +29,12 @@ import {
 } from '../../utils/dynamicRpgEngine';
 import { getOverallStatRank, getStatRank } from '../../utils/simulationEngine';
 import { computeEffectiveStats } from '../../utils/tactical/combatEngine';
-import { VOICE_TONE_OPTIONS, normalizeVoiceToneId } from '../../utils/voiceTone';
+import {
+  VOICE_TONE_OPTIONS,
+  getPortraitsForGender,
+  isPortraitCompatibleWithGender,
+  normalizeVoiceToneId,
+} from '../../utils/voiceTone';
 import { AnimePortrait } from '../AnimePortrait';
 import { SystemFusionPanel } from '../SystemFusionPanel';
 import { GearAndCraftingSection } from './GearAndCraftingSection';
@@ -56,6 +65,13 @@ interface CharacterTabViewProps {
   onUnequipGear?: (slot: EquipmentSlot) => void;
   onCraftRecipe?: (recipeId: string) => void;
   onChangePartyRole?: (memberId: string, role: PartyRole) => void;
+  onUpdateProtagonistIdentity?: (patch: {
+    name?: string;
+    gender?: GenderOption;
+    role?: string;
+    appearance?: string;
+    portraitUrl?: string;
+  }) => void;
 }
 
 export const CharacterTabView: React.FC<CharacterTabViewProps> = ({
@@ -84,8 +100,16 @@ export const CharacterTabView: React.FC<CharacterTabViewProps> = ({
   onUnequipGear,
   onCraftRecipe,
   onChangePartyRole,
+  onUpdateProtagonistIdentity,
 }) => {
   const [questCategoryFilter, setQuestCategoryFilter] = useState<'all' | QuestCategory>('all');
+  const [editingIdentity, setEditingIdentity] = useState(false);
+  const [draftName, setDraftName] = useState(session.world.protagonist.name);
+  const [draftGender, setDraftGender] = useState<GenderOption>(session.world.protagonist.gender);
+  const [draftRole, setDraftRole] = useState(session.world.protagonist.role);
+  const [draftAppearance, setDraftAppearance] = useState(session.world.protagonist.appearance || '');
+  const [draftPortraitUrl, setDraftPortraitUrl] = useState(session.world.protagonist.portraitUrl || '');
+
   const effectiveStats = computeEffectiveStats(session);
 
   const isBlankOrigin = Boolean(session.world?.isStorytellerBlank);
@@ -93,6 +117,22 @@ export const CharacterTabView: React.FC<CharacterTabViewProps> = ({
   const showSkills = !isBlankOrigin || session.rpg.skills.length > 0;
   const showInventory = !isBlankOrigin || session.items.length > 0;
   const showQuests = !isBlankOrigin || session.rpg.quests.length > 0;
+  const playerPowerSpecs = session.world.powerSpecs || [];
+
+  const openIdentityEditor = () => {
+    const currGender = session.world.protagonist.gender || 'ชาย';
+    const currPortrait = session.world.protagonist.portraitUrl;
+    const compatPortrait =
+      currPortrait && isPortraitCompatibleWithGender(currPortrait, currGender)
+        ? currPortrait
+        : getPortraitsForGender(currGender)[0]?.url || '';
+    setDraftName(session.world.protagonist.name);
+    setDraftGender(currGender);
+    setDraftRole(session.world.protagonist.role);
+    setDraftAppearance(session.world.protagonist.appearance || '');
+    setDraftPortraitUrl(compatPortrait);
+    setEditingIdentity(true);
+  };
 
   return (
     <div className="space-y-6 py-1">
@@ -195,24 +235,210 @@ export const CharacterTabView: React.FC<CharacterTabViewProps> = ({
           </div>
 
           <div className="flex flex-col items-start sm:items-end gap-2 self-start sm:self-center">
-            <button
-              type="button"
-              disabled={paintingPortraitKey !== null}
-              onClick={onAiPaintProtagonist}
-              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-[var(--nl-accent)] hover:bg-[var(--nl-accent-hover)] text-xs font-medium text-white disabled:opacity-45 whitespace-nowrap shrink-0 transition-colors"
-            >
-              <Paintbrush
-                className={`w-3.5 h-3.5 ${paintingPortraitKey === 'protagonist' ? 'animate-spin' : ''}`}
-              />
-              <span>
-                {paintingPortraitKey === 'protagonist' ? 'กำลังวาดภาพ...' : 'วาดโปรไฟล์อนิเมะ AI'}
-              </span>
-            </button>
-            <p className="text-[11px] text-slate-400 sm:text-right max-w-[230px]">
+            <div className="flex flex-wrap items-center gap-2">
+              {onUpdateProtagonistIdentity && (
+                <button
+                  type="button"
+                  onClick={() => (editingIdentity ? setEditingIdentity(false) : openIdentityEditor())}
+                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-white/5 hover:bg-white/10 border border-white/15 text-xs font-medium text-slate-100 whitespace-nowrap shrink-0 transition-colors"
+                >
+                  <Pencil className="w-3.5 h-3.5 text-[var(--nl-secondary)]" />
+                  <span>{editingIdentity ? 'ปิดแก้ไขตัวตน' : 'ปรับแต่งตัวตน & Portrait'}</span>
+                </button>
+              )}
+              <button
+                type="button"
+                disabled={paintingPortraitKey !== null}
+                onClick={onAiPaintProtagonist}
+                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-[var(--nl-accent)] hover:bg-[var(--nl-accent-hover)] text-xs font-medium text-white disabled:opacity-45 whitespace-nowrap shrink-0 transition-colors"
+              >
+                <Paintbrush
+                  className={`w-3.5 h-3.5 ${paintingPortraitKey === 'protagonist' ? 'animate-spin' : ''}`}
+                />
+                <span>
+                  {paintingPortraitKey === 'protagonist' ? 'กำลังวาดภาพ...' : 'วาดโปรไฟล์อนิเมะ AI'}
+                </span>
+              </button>
+            </div>
+            <p className="text-[11px] text-slate-400 sm:text-right max-w-[260px]">
               ฟื้นฟู HP/MP ผ่านการตัดสินใจในแชท (นอนพัก, ทำสมาธิ, ดื่มน้ำยา, เวทย์รักษา)
             </p>
           </div>
         </div>
+
+        {/* Collapsible Identity & Gender-Locked Portrait Editor */}
+        {editingIdentity && onUpdateProtagonistIdentity && (
+          <form
+            data-testid="protagonist-identity-editor"
+            onSubmit={(e) => {
+              e.preventDefault();
+              onUpdateProtagonistIdentity({
+                name: draftName.trim() || session.world.protagonist.name,
+                gender: draftGender,
+                role: draftRole.trim() || session.world.protagonist.role,
+                appearance: draftAppearance.trim(),
+                portraitUrl: draftPortraitUrl || undefined,
+              });
+              setEditingIdentity(false);
+            }}
+            className="rounded-xl bg-[var(--nl-bg)] border border-[var(--nl-secondary)]/35 p-4 space-y-3"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="text-xs font-semibold text-white">
+                ปรับแต่งตัวตน & Portrait (ล็อกเพศตรงกับภาพและซิงค์กับเนื้อเรื่องอัตโนมัติ)
+              </div>
+              <span className="text-[11px] text-[var(--nl-secondary)]">
+                เพศที่เลือกจะจำกัดภาพ Portrait ให้ตรงกันเสมอ
+              </span>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+              <div className="space-y-1">
+                <label className="text-[11px] text-slate-400">ชื่อตัวละคร</label>
+                <input
+                  type="text"
+                  value={draftName}
+                  onChange={(e) => setDraftName(e.target.value)}
+                  className="w-full rounded-lg bg-[var(--nl-surface)] border border-white/15 px-3 py-1.5 text-xs text-white"
+                />
+              </div>
+              <div className="space-y-1">
+                <label className="text-[11px] text-slate-400">เพศ (ล็อกตรงกับ Portrait)</label>
+                <div className="flex gap-1.5">
+                  {GENDER_OPTIONS.map((g) => (
+                    <button
+                      key={g}
+                      type="button"
+                      onClick={() => {
+                        setDraftGender(g);
+                        if (!isPortraitCompatibleWithGender(draftPortraitUrl, g)) {
+                          setDraftPortraitUrl(getPortraitsForGender(g)[0]?.url || '');
+                        }
+                      }}
+                      className={`flex-1 py-1.5 px-2 rounded-lg text-xs border transition-colors ${
+                        draftGender === g
+                          ? 'bg-[var(--nl-accent)] border-transparent text-white font-medium'
+                          : 'bg-[var(--nl-surface)] border-white/12 text-slate-300'
+                      }`}
+                    >
+                      {g}
+                    </button>
+                  ))}
+                </div>
+              </div>
+              <div className="space-y-1">
+                <label className="text-[11px] text-slate-400">บทบาท / ฐานะ</label>
+                <input
+                  type="text"
+                  value={draftRole}
+                  onChange={(e) => setDraftRole(e.target.value)}
+                  className="w-full rounded-lg bg-[var(--nl-surface)] border border-white/15 px-3 py-1.5 text-xs text-white"
+                />
+              </div>
+            </div>
+
+            <div className="space-y-1">
+              <label className="text-[11px] text-slate-400">รูปลักษณ์และเอกลักษณ์</label>
+              <input
+                type="text"
+                value={draftAppearance}
+                onChange={(e) => setDraftAppearance(e.target.value)}
+                placeholder="สีผม สีตา ชุดเกราะ หรือสัญลักษณ์เฉพาะตัว..."
+                className="w-full rounded-lg bg-[var(--nl-surface)] border border-white/15 px-3 py-1.5 text-xs text-white"
+              />
+            </div>
+
+            <div className="space-y-1.5">
+              <div className="text-[11px] text-slate-400">
+                เลือกภาพ Portrait ที่ตรงกับเพศ ({draftGender})
+              </div>
+              <div className="grid grid-cols-4 sm:grid-cols-6 gap-2">
+                {getPortraitsForGender(draftGender)
+                  .slice(0, 6)
+                  .map((item) => {
+                    const selected = draftPortraitUrl === item.url;
+                    return (
+                      <button
+                        key={item.id}
+                        type="button"
+                        onClick={() => setDraftPortraitUrl(item.url)}
+                        aria-label={`เลือก Portrait ${item.label}`}
+                        className={`rounded-lg overflow-hidden border p-1 text-left transition-colors ${
+                          selected
+                            ? 'border-[var(--nl-secondary)] bg-[var(--nl-secondary)]/15'
+                            : 'border-white/12 bg-[var(--nl-surface)] hover:border-white/30'
+                        }`}
+                      >
+                        <img
+                          src={item.url}
+                          alt={item.label}
+                          referrerPolicy="no-referrer"
+                          className="w-full h-14 object-cover object-top rounded"
+                        />
+                        <div className="text-[10px] text-slate-300 truncate pt-1">{item.label}</div>
+                      </button>
+                    );
+                  })}
+              </div>
+            </div>
+
+            <div className="flex justify-end gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => setEditingIdentity(false)}
+                className="px-3 py-1.5 rounded-lg bg-white/5 hover:bg-white/10 text-xs text-slate-300"
+              >
+                ยกเลิก
+              </button>
+              <button
+                type="submit"
+                className="px-4 py-1.5 rounded-lg bg-[var(--nl-accent)] hover:bg-[var(--nl-accent-hover)] text-xs font-medium text-white"
+              >
+                บันทึกและซิงค์กับเนื้อเรื่อง
+              </button>
+            </div>
+          </form>
+        )}
+
+        {/* Custom Player-Defined Power Specifications */}
+        {playerPowerSpecs.length > 0 && (
+          <div
+            data-testid="protagonist-power-specs"
+            className="rounded-xl bg-[var(--nl-bg)] border border-violet-400/25 p-4 space-y-2.5"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h3 className="text-xs font-semibold text-white flex items-center gap-1.5">
+                <Sparkles className="w-3.5 h-3.5 text-violet-300" />
+                <span>ระบบพลังประจำตัวที่ผู้เล่นกำหนด ({playerPowerSpecs.length} สายพลัง)</span>
+              </h3>
+              <span className="text-[11px] text-slate-400">AI ใช้ข้อมูลเหล่านี้เป็นกฎพลังจริงในฉากต่อสู้และเนื้อเรื่อง</span>
+            </div>
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+              {playerPowerSpecs.map((spec) => (
+                <div
+                  key={spec.id}
+                  className="rounded-lg bg-[var(--nl-surface)] border border-white/10 p-3 space-y-1"
+                >
+                  <div className="flex items-center justify-between gap-2 text-xs">
+                    <span className="font-semibold text-white">{spec.name}</span>
+                    {spec.category && (
+                      <span className="text-[11px] font-mono text-violet-300">{spec.category}</span>
+                    )}
+                  </div>
+                  <p className="text-[11px] text-slate-300 leading-relaxed">
+                    {spec.description || 'พลังพิเศษเฉพาะตัวของตัวเอก'}
+                  </p>
+                  {(spec.originOrActivation || spec.limitationOrCost) && (
+                    <div className="text-[10px] text-slate-400 space-y-0.5 pt-1 border-t border-white/8">
+                      {spec.originOrActivation && <div>การปลุกใช้: {spec.originOrActivation}</div>}
+                      {spec.limitationOrCost && <div className="text-amber-300/90">ข้อจำกัด: {spec.limitationOrCost}</div>}
+                    </div>
+                  )}
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
 
         {/* Vitals & Stats */}
         <div className="grid grid-cols-1 md:grid-cols-3 gap-4">

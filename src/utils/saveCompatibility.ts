@@ -37,6 +37,7 @@ import {
   inferDefaultVoiceTone,
   normalizeVoiceToneId,
   resolveCharacterAnimePortrait,
+  resolveUniqueCharacterPortrait,
 } from './voiceTone';
 import { createInitialWorldClock } from './worldClock/worldClock';
 import { enrichCastMember, initializeNpcToNpcRelationships } from './npcSimulation/npcEngine';
@@ -47,6 +48,12 @@ import { buildInitialStronghold } from './crafting/craftingAndBaseEngine';
 import { buildInitialInvestigationState } from './investigation/investigationEngine';
 import { buildDefaultPartyLineup, buildInitialTacticalState } from './tactical/combatEngine';
 import { normalizeNodeExplorationState } from './map/travelEncounterEngine';
+import {
+  buildInitialKingdomState,
+  buildInitialMarriages,
+  buildInitialVentures,
+} from './sovereign/sovereignEngine';
+import { normalizeGenderOption } from './voiceTone';
 
 export const MAX_ACTIVE_SNAPSHOTS = 35;
 export const MAX_INLINE_CG_SNAPSHOTS = 5;
@@ -185,11 +192,12 @@ export function normalizeWorldConfig(
       ? base.protagonist
       : fallbackPro;
 
+  const proGender = normalizeGenderOption(rawPro?.gender || fallbackPro.gender);
   const normalizedPro = {
     ...fallbackPro,
     ...rawPro,
     name: rawPro?.name || fallbackPro.name,
-    gender: rawPro?.gender || fallbackPro.gender || 'ไม่ระบุ',
+    gender: proGender,
     role: rawPro?.role || fallbackPro.role || 'ผู้เริ่มต้นเส้นทาง',
     appearance: rawPro?.appearance || fallbackPro.appearance || '',
     persona: rawPro?.persona || 'รอการก่อตัวจากการตัดสินใจของคุณในเรื่อง',
@@ -201,13 +209,13 @@ export function normalizeWorldConfig(
     voiceTone: rawPro?.voiceTone
       ? normalizeVoiceToneId(rawPro.voiceTone)
       : inferDefaultVoiceTone({
-          gender: rawPro?.gender,
+          gender: proGender,
           role: rawPro?.role,
           personality: rawPro?.persona,
         }),
     portraitUrl: resolveCharacterAnimePortrait({
       name: rawPro?.name || fallbackPro.name,
-      gender: rawPro?.gender,
+      gender: proGender,
       role: rawPro?.role,
       appearance: rawPro?.appearance,
       genre: base.genre || fallbackWorld.genre,
@@ -220,31 +228,35 @@ export function normalizeWorldConfig(
     base.hasCompanion === false || rawComp === null
       ? null
       : rawComp && typeof rawComp === 'object'
-        ? {
-            ...rawComp,
-            name: rawComp.name || 'คู่หูนิรนาม',
-            gender: rawComp.gender || 'ไม่ระบุ',
-            role: rawComp.role || 'คู่บทบาทหลัก',
-            appearance: rawComp.appearance || '',
-            personality: rawComp.personality || 'ระแวดระวัง',
-            initialMood: rawComp.initialMood || 'สังเกตการณ์',
-            voiceTone: rawComp.voiceTone
-              ? normalizeVoiceToneId(rawComp.voiceTone)
-              : inferDefaultVoiceTone({
-                  gender: rawComp.gender,
-                  role: rawComp.role,
-                  personality: rawComp.personality,
-                }),
-            portraitUrl: resolveCharacterAnimePortrait({
+        ? (() => {
+            const compGender = normalizeGenderOption(rawComp.gender);
+            return {
+              ...rawComp,
               name: rawComp.name || 'คู่หูนิรนาม',
-              gender: rawComp.gender,
-              role: rawComp.role,
-              appearance: rawComp.appearance,
-              mood: rawComp.initialMood,
-              genre: base.genre || fallbackWorld.genre,
-              explicitUrl: rawComp.portraitUrl,
-            }),
-          }
+              gender: compGender,
+              role: rawComp.role || 'คู่บทบาทหลัก',
+              appearance: rawComp.appearance || '',
+              personality: rawComp.personality || 'ระแวดระวัง',
+              initialMood: rawComp.initialMood || 'สังเกตการณ์',
+              voiceTone: rawComp.voiceTone
+                ? normalizeVoiceToneId(rawComp.voiceTone)
+                : inferDefaultVoiceTone({
+                    gender: compGender,
+                    role: rawComp.role,
+                    personality: rawComp.personality,
+                  }),
+              portraitUrl: resolveCharacterAnimePortrait({
+                name: rawComp.name || 'คู่หูนิรนาม',
+                gender: compGender,
+                role: rawComp.role,
+                appearance: rawComp.appearance,
+                mood: rawComp.initialMood,
+                genre: base.genre || fallbackWorld.genre,
+                explicitUrl: rawComp.portraitUrl,
+                excludeUrls: [normalizedPro.portraitUrl],
+              }),
+            };
+          })()
         : null;
 
   return {
@@ -262,6 +274,9 @@ export function normalizeWorldConfig(
     outerWorldConcept: base.outerWorldConcept ?? fallbackWorld.outerWorldConcept,
     universePrompt: base.universePrompt ?? fallbackWorld.universePrompt,
     powerTags: Array.isArray(base.powerTags) ? base.powerTags : fallbackWorld.powerTags,
+    powerSpecs: Array.isArray(base.powerSpecs) ? base.powerSpecs : fallbackWorld.powerSpecs,
+    sovereignPreset: base.sovereignPreset || fallbackWorld.sovereignPreset,
+    genreCohesion: base.genreCohesion || fallbackWorld.genreCohesion,
     unboundCreativity: base.unboundCreativity ?? fallbackWorld.unboundCreativity,
     isStorytellerBlank: base.isStorytellerBlank ?? fallbackWorld.isStorytellerBlank,
     startingLocationPool: Array.isArray(base.startingLocationPool)
@@ -318,6 +333,9 @@ export function normalizeSession(
   const safeLocation = raw.location || safeWorld.location || 'จุดเริ่มต้น';
   const sceneKey = resolveSceneBackdrop(raw.sceneKey, safeWorld, safeLocation).key;
 
+  const usedCastPortraits = new Set<string>(
+    [safeWorld.protagonist?.portraitUrl].filter((u): u is string => Boolean(u)),
+  );
   const cast = Array.isArray(raw.cast)
     ? raw.cast.map((c) => {
         const aff = Math.max(0, Math.min(100, Math.round(toFiniteNumber(c.affinity, 35))));
@@ -328,7 +346,7 @@ export function normalizeSession(
               role: c.role,
               personality: `${c.mood || ''} ${c.stance || ''}`,
             });
-        const resolvedPortrait = resolveCharacterAnimePortrait({
+        const portraitRes = resolveUniqueCharacterPortrait({
           name: c.name,
           gender: c.gender,
           role: c.role,
@@ -336,7 +354,10 @@ export function normalizeSession(
           mood: c.mood,
           genre: safeWorld.genre,
           explicitUrl: c.portraitUrl,
+          excludeUrls: usedCastPortraits,
+          seed: c.id || c.name,
         });
+        usedCastPortraits.add(portraitRes.url);
         if (!c.knowledgeProfile || !c.stats || !c.skills) {
           return generateNpcFullProfile({
             id: c.id,
@@ -355,7 +376,7 @@ export function normalizeSession(
             stance: c.stance,
             secret: c.secret,
             voiceTone: resolvedTone,
-            portraitUrl: resolvedPortrait,
+            portraitUrl: portraitRes.url,
             genre: safeWorld.genre,
             stats: c.stats,
             skills: c.skills,
@@ -372,7 +393,8 @@ export function normalizeSession(
           raceName: c.raceName || 'Human (มนุษย์)',
           currentEmotion: c.currentEmotion || 'neutral',
           voiceTone: resolvedTone,
-          portraitUrl: resolvedPortrait,
+          portraitUrl: portraitRes.url,
+          ...(portraitRes.exhaustedCatalog ? { pendingAiPortrait: true } : {}),
           affinity: aff,
           relationshipTier: c.relationshipTier || getRelationshipTier(aff),
           trustNotes: Array.isArray(c.trustNotes)
@@ -633,6 +655,21 @@ export function normalizeSession(
     },
     economy,
     politics,
+    kingdom:
+      raw.kingdom && typeof raw.kingdom === 'object'
+        ? {
+            ...buildInitialKingdomState(safeWorld),
+            ...raw.kingdom,
+            districts: Array.isArray(raw.kingdom.districts)
+              ? raw.kingdom.districts
+              : buildInitialKingdomState(safeWorld).districts,
+            activeDecrees: Array.isArray(raw.kingdom.activeDecrees) ? raw.kingdom.activeDecrees : [],
+          }
+        : buildInitialKingdomState(safeWorld),
+    ventures: Array.isArray(raw.ventures) ? raw.ventures : buildInitialVentures(safeWorld),
+    marriages: Array.isArray(raw.marriages)
+      ? raw.marriages
+      : buildInitialMarriages(safeWorld, enrichedCast),
     achievements,
     unlockedEndings: Array.isArray(raw.unlockedEndings) ? raw.unlockedEndings : [],
     turnSnapshots: pruneSnapshotsForStorage(raw.turnSnapshots),
@@ -687,7 +724,12 @@ export function normalizeSession(
     equippedPerkIds: Array.isArray(raw.equippedPerkIds) ? raw.equippedPerkIds.slice(0, 3) : [],
     tacticalState: (() => {
       if (raw.tacticalState && typeof raw.tacticalState === 'object') {
-        return raw.tacticalState;
+        const isActive = Boolean(raw.tacticalState.active && raw.tacticalState.enemy);
+        return {
+          ...raw.tacticalState,
+          active: isActive,
+          enemy: isActive ? raw.tacticalState.enemy : null,
+        };
       }
       return buildInitialTacticalState({
         world: safeWorld,
@@ -887,6 +929,19 @@ export function restoreSessionFromSnapshot(
           politicalEvents: [...(snap.politics.politicalEvents || [])],
         }
       : current.politics,
+    kingdom: snap.kingdom
+      ? {
+          ...snap.kingdom,
+          districts: snap.kingdom.districts.map((d) => ({ ...d })),
+          activeDecrees: snap.kingdom.activeDecrees.map((dec) => ({ ...dec })),
+        }
+      : current.kingdom,
+    ventures: Array.isArray(snap.ventures)
+      ? snap.ventures.map((v) => ({ ...v }))
+      : current.ventures || [],
+    marriages: Array.isArray(snap.marriages)
+      ? snap.marriages.map((m) => ({ ...m }))
+      : current.marriages || [],
     achievements: Array.isArray(snap.achievements)
       ? snap.achievements.map((a) => ({ ...a }))
       : current.achievements || [],

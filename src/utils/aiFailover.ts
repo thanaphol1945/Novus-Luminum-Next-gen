@@ -44,6 +44,11 @@ const blockedProviderKeyFingerprints = new Map<
 >();
 const providerCooldowns = new Map<AiProviderId, CooldownEntry>();
 const modelCooldowns = new Map<string, CooldownEntry>();
+const providerRateLimitStrikes = new Map<AiProviderId, { count: number; lastHitAt: number }>();
+const modelRateLimitStrikes = new Map<string, { count: number; lastHitAt: number }>();
+
+const STRIKE_DECAY_WINDOW_MS = 3 * 60_000;
+const ADAPTIVE_BURST_SCHEDULE_MS = [12_000, 30_000, 75_000];
 
 export function getKeyFingerprint(apiKey: string): string {
   return crypto.createHash('sha256').update(apiKey).digest('hex').slice(0, 16);
@@ -181,6 +186,112 @@ export function clearAllProviderCooldowns() {
   providerCooldowns.clear();
   modelCooldowns.clear();
   blockedProviderKeyFingerprints.clear();
+  providerRateLimitStrikes.clear();
+  modelRateLimitStrikes.clear();
+}
+
+export function resetProviderStrike(provider: AiProviderId) {
+  providerRateLimitStrikes.delete(provider);
+}
+
+export function resetModelStrike(modelId: string) {
+  modelRateLimitStrikes.delete(modelId);
+}
+
+function nextAdaptiveDurationMs(
+  strikeMap: Map<string, { count: number; lastHitAt: number }>,
+  key: string,
+  hintedRetryAfterMs?: number,
+  now = Date.now(),
+): number {
+  const prev = strikeMap.get(key);
+  const decayed = !prev || now - prev.lastHitAt > STRIKE_DECAY_WINDOW_MS;
+  const nextCount = decayed ? 1 : prev.count + 1;
+  strikeMap.set(key, { count: nextCount, lastHitAt: now });
+
+  if (typeof hintedRetryAfterMs === 'number' && Number.isFinite(hintedRetryAfterMs) && hintedRetryAfterMs > 0) {
+    return Math.max(6_000, Math.min(120_000, Math.round(hintedRetryAfterMs)));
+  }
+  const idx = Math.min(ADAPTIVE_BURST_SCHEDULE_MS.length - 1, Math.max(0, nextCount - 1));
+  return ADAPTIVE_BURST_SCHEDULE_MS[idx];
+}
+
+export function markAdaptiveProviderCooldown(
+  provider: AiProviderId,
+  reason = 'PROVIDER_QUOTA_COOLDOWN',
+  hintedRetryAfterMs?: number,
+  now = Date.now(),
+): number {
+  const durationMs = nextAdaptiveDurationMs(
+    providerRateLimitStrikes as Map<string, { count: number; lastHitAt: number }>,
+    provider,
+    hintedRetryAfterMs,
+    now,
+  );
+  markProviderCooldown(provider, reason, durationMs, now);
+  return durationMs;
+}
+
+export function markAdaptiveModelCooldown(
+  modelId: string,
+  reason = 'MODEL_RATE_LIMITED',
+  hintedRetryAfterMs?: number,
+  now = Date.now(),
+): number {
+  const durationMs = nextAdaptiveDurationMs(modelRateLimitStrikes, modelId, hintedRetryAfterMs, now);
+  markModelCooldown(modelId, reason, durationMs, now);
+  return durationMs;
+}
+
+export function getMinimumActiveCooldownInfo(
+  mode: FreeAiMode = 'auto',
+  env: Record<string, string | undefined> = process.env,
+  now = Date.now(),
+): {
+  active: boolean;
+  minRemainingMs: number;
+  cooldownUntil: number;
+} {
+  const configured = getConfiguredProviders(env);
+  const scoped = mode === 'gemini' ? configured.filter((p) => p === 'gemini') : configured;
+  if (scoped.length === 0) {
+    return { active: false, minRemainingMs: 0, cooldownUntil: 0 };
+  }
+  const statuses = getProviderStatuses(env, now);
+  const readyExists = scoped.some((p) => {
+    const st = statuses[p];
+    if (!st || !st.configured || st.keyBlocked || st.cooldownActive) return false;
+    return FREE_MODEL_CATALOG.some(
+      (m) => m.provider === p && !isModelCooldownActive(m.id, now),
+    );
+  });
+  if (readyExists) {
+    return { active: false, minRemainingMs: 0, cooldownUntil: 0 };
+  }
+  const remainingCandidates: number[] = [];
+  for (const p of scoped) {
+    const st = statuses[p];
+    if (st && st.remainingMs > 0) {
+      remainingCandidates.push(st.remainingMs);
+      continue;
+    }
+    for (const m of FREE_MODEL_CATALOG) {
+      if (m.provider !== p) continue;
+      const entry = modelCooldowns.get(m.id);
+      if (entry && entry.until > now) {
+        remainingCandidates.push(entry.until - now);
+      }
+    }
+  }
+  if (remainingCandidates.length === 0) {
+    return { active: false, minRemainingMs: 0, cooldownUntil: 0 };
+  }
+  const minRemainingMs = Math.max(1000, Math.min(...remainingCandidates));
+  return {
+    active: true,
+    minRemainingMs,
+    cooldownUntil: now + minRemainingMs,
+  };
 }
 
 // Legacy Gemini-specific aliases kept for backward compatibility

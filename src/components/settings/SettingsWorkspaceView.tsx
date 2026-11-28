@@ -394,12 +394,16 @@ export const SettingsWorkspaceView: React.FC<SettingsWorkspaceViewProps> = ({
                 <div className="text-xs font-semibold text-white">
                   Free Tier AI Engine (Gemini & Free Multi-Provider)
                 </div>
-                <div className="text-xs text-slate-400 mt-0.5">
+                <div className="text-xs text-slate-400 mt-0.5 tabular-nums">
                   {aiServerConfigured === false
                     ? 'ยังไม่พบคีย์ Free AI บนเซิร์ฟเวอร์ — กรุณาตั้งค่า GEMINI_API_KEY (หรือคีย์ฟรีค่ายอื่น) ใน Settings > Secrets'
-                    : aiRuntime.cooldownActive
-                      ? `${aiRuntime.cooldownReason || `ผู้ให้บริการ AI อยู่ในช่วง Cooldown`} (${Math.ceil(aiRuntime.cooldownRemainingMs / 1000)}s) — ตรวจสอบคีย์ใน Settings > Secrets หรือกดรีเฟรชหลังแก้คีย์`
-                      : `พร้อมใช้งาน ${aiRuntime.configuredProviders.length} ค่ายฟรี (${aiRuntime.configuredProviders.map((p) => FREE_PROVIDER_SPECS[p].shortName).join(', ')}) โดยใช้โมเดลหลักที่เลือกเป็นอันดับแรก`}
+                    : aiRuntime.autoRetrying
+                      ? `${aiRuntime.autoRetryReason || 'กำลังรอจังหวะลองส่งซ้ำอัตโนมัติ'}${aiRuntime.autoRetryMaxAttempts > 0 ? ` (${aiRuntime.autoRetryAttempt}/${aiRuntime.autoRetryMaxAttempts})` : ''} · ${Math.ceil(aiRuntime.autoRetryRemainingMs / 1000)}s`
+                      : aiRuntime.cooldownActive
+                        ? `${aiRuntime.cooldownReason || 'ผู้ให้บริการ AI อยู่ในช่วง Cooldown'} (ปลดล็อกอัตโนมัติ ${Math.ceil(aiRuntime.cooldownRemainingMs / 1000)}s) — กดรีเฟรชเพื่อลองเชื่อมต่อทันที`
+                        : aiRuntime.backgroundDeferredActive
+                          ? `เนื้อเรื่องหลักพร้อมใช้งาน (${aiRuntime.configuredProviders.length} ค่าย) — พักงานภาพ/งานรองชั่วคราว (${Math.ceil(aiRuntime.backgroundDeferredRemainingMs / 1000)}s)`
+                          : `พร้อมใช้งาน ${aiRuntime.configuredProviders.length} ค่ายฟรี (${aiRuntime.configuredProviders.map((p) => FREE_PROVIDER_SPECS[p].shortName).join(', ')}) โดยใช้โมเดลหลักที่เลือกเป็นอันดับแรก`}
                 </div>
               </div>
             </div>
@@ -421,7 +425,7 @@ export const SettingsWorkspaceView: React.FC<SettingsWorkspaceViewProps> = ({
                     key={providerId}
                     data-testid={`provider-status-${providerId}`}
                     title={`${spec.name} (${spec.freeTierNote})`}
-                    className={`inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-[10px] font-mono ${
+                    className={`inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-[10px] font-mono tabular-nums ${
                       !isConfigured
                         ? 'border-white/10 bg-white/[0.03] text-slate-500'
                         : isBlocked
@@ -445,10 +449,10 @@ export const SettingsWorkspaceView: React.FC<SettingsWorkspaceViewProps> = ({
               <button
                 type="button"
                 onClick={onRefreshAiStatus}
-                className="ml-auto inline-flex items-center gap-1 rounded-md border border-white/12 bg-white/5 hover:bg-white/10 px-2 py-0.5 text-[10px] text-slate-200 transition-colors"
+                className="ml-auto inline-flex items-center gap-1 rounded-md border border-white/12 bg-white/5 hover:bg-white/10 px-2 py-0.5 text-[10px] text-slate-200 whitespace-nowrap shrink-0 transition-colors"
               >
                 <RefreshCw className="w-3 h-3" />
-                รีเฟรช / ล้าง Cooldown
+                กู้คืน / ล้าง Cooldown
               </button>
             </div>
           </div>

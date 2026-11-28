@@ -1,13 +1,22 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  ARCHETYPE_ANIME_PORTRAITS,
+  collectUsedPortraitUrls,
   computeTtsProsody,
+  getPortraitCatalogGender,
+  getPortraitsForGender,
   getVoiceToneProfile,
   inferDefaultVoiceTone,
+  isPortraitCompatibleWithGender,
+  isProceduralAnimePortrait,
+  normalizeGenderOption,
   normalizeVoiceToneId,
   parseSpeechSegments,
   PRESET_ANIME_PORTRAITS,
   resolveCharacterAnimePortrait,
+  resolveUniqueCharacterPortrait,
+  synchronizeCharacterIdentity,
 } from './voiceTone';
 import type { CastMember } from '../types';
 
@@ -95,7 +104,7 @@ test('parseSpeechSegments splits narration and dialogue with speaker voiceTone a
   assert.equal(segments[3].voiceTone, 'kuudere');
 });
 
-test('resolveCharacterAnimePortrait always returns authentic anime JPG path and never SVG', () => {
+test('resolveCharacterAnimePortrait strictly enforces gender-locked portraits', () => {
   assert.equal(
     resolveCharacterAnimePortrait({ name: 'ไคร่า แวนการ์ด', gender: 'หญิง' }),
     PRESET_ANIME_PORTRAITS.kyra,
@@ -111,8 +120,34 @@ test('resolveCharacterAnimePortrait always returns authentic anime JPG path and 
   });
   assert.ok(customFemale.endsWith('.jpg'));
   assert.ok(!customFemale.startsWith('data:image/svg+xml'));
+  assert.equal(getPortraitCatalogGender(customFemale), 'หญิง');
 
-  // Ignores legacy procedural SVG explicitUrl
+  // Rejects mismatched male portrait URL when character gender is female
+  const switchedToFemale = resolveCharacterAnimePortrait({
+    name: 'อาเรีย',
+    gender: 'หญิง',
+    role: 'จอมเวท',
+    explicitUrl: PRESET_ANIME_PORTRAITS.sora,
+  });
+  assert.equal(getPortraitCatalogGender(switchedToFemale), 'หญิง');
+
+  // Prevents opposite-gender surname keyword leakage (e.g. โรเซนเบิร์ก on a male lord)
+  const maleWithHouseSurname = resolveCharacterAnimePortrait({
+    name: 'อาร์เธอร์ โรเซนเบิร์ก',
+    gender: 'ชาย',
+    role: 'องครักษ์เจ้าหญิง',
+  });
+  assert.equal(getPortraitCatalogGender(maleWithHouseSurname), 'ชาย');
+
+  // Non-binary / unspecified defaults cleanly to mystic_n instead of a male/female hardcoded portrait
+  const neutralPortrait = resolveCharacterAnimePortrait({
+    name: 'ผู้พเนจรนิรนาม',
+    gender: 'ไม่ระบุ',
+    explicitUrl: PRESET_ANIME_PORTRAITS.sora,
+  });
+  assert.equal(neutralPortrait, ARCHETYPE_ANIME_PORTRAITS.mystic_n);
+
+  // Ignores legacy unmarked procedural SVG explicitUrl
   const ignoredSvg = resolveCharacterAnimePortrait({
     name: 'ลูคัส',
     gender: 'ชาย',
@@ -120,3 +155,78 @@ test('resolveCharacterAnimePortrait always returns authentic anime JPG path and 
   });
   assert.equal(ignoredSvg, PRESET_ANIME_PORTRAITS.lucas);
 });
+
+test('getPortraitsForGender, isPortraitCompatibleWithGender, and synchronizeCharacterIdentity enforce coherence', () => {
+  assert.equal(normalizeGenderOption('female'), 'หญิง');
+  assert.equal(normalizeGenderOption('Male'), 'ชาย');
+  assert.equal(normalizeGenderOption('non-binary'), 'ไม่ระบุ');
+
+  const maleList = getPortraitsForGender('ชาย');
+  const femaleList = getPortraitsForGender('หญิง');
+  assert.ok(maleList.length >= 8);
+  assert.ok(femaleList.length >= 8);
+  assert.ok(maleList.every((item) => item.gender === 'ชาย'));
+  assert.ok(femaleList.every((item) => item.gender === 'หญิง'));
+
+  assert.equal(isPortraitCompatibleWithGender(PRESET_ANIME_PORTRAITS.sora, 'หญิง'), false);
+  assert.equal(isPortraitCompatibleWithGender(PRESET_ANIME_PORTRAITS.elisia, 'หญิง'), true);
+
+  const synced = synchronizeCharacterIdentity({
+    name: 'เซเลน่า',
+    gender: 'หญิง',
+    role: 'ราชินีนักรบ',
+    portraitUrl: PRESET_ANIME_PORTRAITS.lucas,
+  });
+  assert.equal(synced.gender, 'หญิง');
+  assert.equal(getPortraitCatalogGender(synced.portraitUrl), 'หญิง');
+});
+
+test('resolveUniqueCharacterPortrait prevents duplicate portraits per story and overflows cleanly to unique procedural SVGs', () => {
+  const used = collectUsedPortraitUrls({
+    world: {
+      protagonist: { portraitUrl: PRESET_ANIME_PORTRAITS.ren },
+      companion: { portraitUrl: PRESET_ANIME_PORTRAITS.kyra },
+    },
+    cast: [],
+  });
+
+  const assignedFemaleUrls: string[] = [];
+  let femaleExhaustedCount = 0;
+  for (let i = 0; i < 12; i += 1) {
+    const res = resolveUniqueCharacterPortrait({
+      name: `เลดี้คนที่ ${i + 1}`,
+      gender: 'หญิง',
+      role: 'ขุนนางราชสำนัก',
+      excludeUrls: used,
+      seed: `f-${i}`,
+    });
+    assert.ok(!used.has(res.url), `Female URL #${i} should not duplicate existing story portraits`);
+    assert.equal(isPortraitCompatibleWithGender(res.url, 'หญิง'), true);
+    used.add(res.url);
+    assignedFemaleUrls.push(res.url);
+    if (res.exhaustedCatalog) {
+      femaleExhaustedCount += 1;
+      assert.equal(isProceduralAnimePortrait(res.url), true);
+    }
+  }
+  assert.equal(new Set(assignedFemaleUrls).size, 12);
+  assert.ok(femaleExhaustedCount >= 4, 'Exceeding female catalog must trigger unique procedural SVG overflow');
+
+  const assignedMaleUrls: string[] = [];
+  for (let i = 0; i < 12; i += 1) {
+    const res = resolveUniqueCharacterPortrait({
+      name: `ลอร์ดคนที่ ${i + 1}`,
+      gender: 'ชาย',
+      role: 'อัศวินหลวง',
+      excludeUrls: used,
+      seed: `m-${i}`,
+    });
+    assert.ok(!used.has(res.url), `Male URL #${i} should not duplicate existing story portraits`);
+    assert.equal(isPortraitCompatibleWithGender(res.url, 'ชาย'), true);
+    used.add(res.url);
+    assignedMaleUrls.push(res.url);
+  }
+  assert.equal(new Set(assignedMaleUrls).size, 12);
+});
+
+

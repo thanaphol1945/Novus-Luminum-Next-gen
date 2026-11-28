@@ -1,12 +1,17 @@
 import type {
+  CustomPowerSpec,
   GenreCategoryId,
+  GenreCohesionResult,
   PowerCategoryId,
   RpgSkill,
   RpgState,
   RpgStats,
   SessionState,
+  SovereignStartingPreset,
+  StorytellerStarterTemplateId,
   SystemTitle,
   WorldConfig,
+  WorldScale,
 } from '../types.ts';
 
 export interface GenreTagEntry {
@@ -55,8 +60,10 @@ export const GENRE_CATEGORIES: GenreCategoryMeta[] = [
 ];
 
 export const GENRE_ENCYCLOPEDIA: GenreTagEntry[] = [
-  // Isekai & Reincarnation (10)
+  // Isekai & Reincarnation (11)
   { id: 'Isekai', category: 'isekai', label: 'Isekai', thaiLabel: 'ต่างโลกอัญเชิญ/หลงมิติ', summary: 'ถูกอัญเชิญหรือข้ามมิติสู่โลกใบใหม่ที่กฎแตกต่างจากเดิม', keywords: ['ต่างโลก', 'isekai', 'อัญเชิญ'] },
+  { id: 'Fantasy', category: 'isekai', label: 'Fantasy', thaiLabel: 'แฟนตาซีมหาเวทและอารยธรรม', summary: 'โลกแห่งเวทมนตร์ กิลด์นักผจญภัย เผ่าพันธุ์โบราณ และโบราณสถานลี้ลับ', keywords: ['แฟนตาซี', 'fantasy', 'เวทมนตร์', 'เผ่าพันธุ์'] },
+  { id: 'Medieval', category: 'isekai', label: 'Medieval', thaiLabel: 'ยุคกลางศักดินา/ขุนนาง', summary: 'ปราสาทหิน ตระกูลขุนนาง สภาศักดินา การค้าคาราวาน และการแต่งงานเชื่อมพันธมิตร', keywords: ['ยุคกลาง', 'medieval', 'ขุนนาง', 'ศักดินา', 'อาณาจักร'] },
   { id: 'Villainess / Otome', category: 'isekai', label: 'Villainess / Otome', thaiLabel: 'ตัวประกอบ/นางร้ายพลิกชะตา', summary: 'เกิดใหม่ในเกมจีบหนุ่มหรือนิยายเพื่อหลีกเลี่ยงจุดจบหายนะ', keywords: ['นางร้าย', 'ตัวประกอบ', 'otome', 'villainess'] },
   { id: 'Regression', category: 'isekai', label: 'Regression', thaiLabel: 'ย้อนเวลาแก้ไขอดีต', summary: 'หวนคืนสู่อดีตพร้อมความทรงจำอนาคตเพื่อพลิกเกมชะตา', keywords: ['ย้อนเวลา', 'regression', 'คืนอดีต'] },
   { id: 'Transmigration', category: 'isekai', label: 'Transmigration', thaiLabel: 'วิญญาณสวมร่าง', summary: 'ตื่นขึ้นในร่างของตัวละครหรือขุนนางตกอับในอีกยุคสมัย', keywords: ['สวมร่าง', 'สิงร่าง', 'transmigration'] },
@@ -1143,7 +1150,297 @@ export function buildCrossPowerSummary(powerTags?: string[]): {
   };
 }
 
+export const CORE_STORYTELLER_GENRES = [
+  'Isekai',
+  'Dark Fantasy',
+  'Fantasy',
+  'Harem / Multi-Heroine',
+  'Medieval',
+] as const;
+
+export interface StorytellerStarterTemplate {
+  id: StorytellerStarterTemplateId;
+  title: string;
+  subtitle: string;
+  promptText: string;
+  genres: string[];
+  worldScale: WorldScale;
+  sovereignPreset: SovereignStartingPreset;
+  haremEnabled: boolean;
+  powerSpecs: CustomPowerSpec[];
+  protagonistRoleHint: string;
+  companionMode: 'auto' | 'solo' | 'companion';
+  companionNote: string;
+}
+
+export const STORYTELLER_STARTER_TEMPLATES: StorytellerStarterTemplate[] = [
+  {
+    id: 'isekai_dark_sovereign',
+    title: 'ขุนนางต่างโลกในแดนดาร์กแฟนตาซี',
+    subtitle: 'Isekai · Dark Fantasy · Medieval · Harem · สร้างอาณาจักร',
+    promptText:
+      'ลืมตาในแคว้นชายแดนยุคกลางที่ถูกคำสาปหมอกมืดและเกมอำนาจของราชสำนักบีบคั้น คุณถือครองความรู้ต่างโลกพร้อมศาสตร์ต้องห้าม เพื่อพลิกดินแดนรกร้างให้กลายเป็นอาณาจักรของตน จะเปิดกิจการการค้า ผูกพันธมิตรวิวาห์การเมือง หรือรวบรวมเหล่านางเอกผู้ภักดีก็เลือกได้อิสระ',
+    genres: ['Isekai', 'Dark Fantasy', 'Fantasy', 'Harem / Multi-Heroine', 'Medieval', 'Kingdom Building'],
+    worldScale: 'kingdom',
+    sovereignPreset: 'noble_house',
+    haremEnabled: true,
+    powerSpecs: [
+      {
+        id: 'tpl-power-abyss-edict',
+        encyclopediaId: 'พันธสัญญาเงา & เนโครแมนซี่',
+        name: 'บัญชาเงารัตติกาล',
+        category: 'occult',
+        description: 'ควบคุมเงาและอัญเชิญอัศวินวิญญาณจากสมรภูมิมาพิทักษ์แคว้นและสืบข่าวในราชสำนัก',
+        originOrActivation: 'ตื่นรู้เมื่อเลือดขุนนางหยดลงบนตราประจำตระกูลต้องสาป',
+        limitationOrCost: 'ยิ่งเรียกเงามากเท่าไร อุณหภูมิรอบกายและมานาจะลดฮวบ ต้องชำระด้วยศิลาโลหิต',
+      },
+      {
+        id: 'tpl-power-sovereign-ledger',
+        encyclopediaId: 'System หน้าต่างสถานะ & เควสต์',
+        name: 'เนตรยุทธศาสตร์และสมดุลแคว้น',
+        category: 'system',
+        description: 'มองเห็นระดับความภักดี ความมั่งคั่ง และศักยภาพแท้จริงของขุนนาง พ่อค้า และพันธมิตร',
+        originOrActivation: 'หน้าต่างระบบต่างโลกที่ประสานเข้ากับจิตสำนึกหลังข้ามมิติ',
+        limitationOrCost: 'อ่านได้เฉพาะผู้ที่สบตาหรือสัมผัสเอกสารสัญญาโดยตรง ใช้ซ้ำติดต่อกันทำให้ปวดศีรษะ',
+      },
+    ],
+    protagonistRoleHint: 'ทายาทต่างโลกผู้ครอบครองแคว้นชายแดน',
+    companionMode: 'auto',
+    companionNote: 'องครักษ์หญิงหรือเลขาธิการสาวผู้กุมความลับของแคว้นและจงรักภักดีอย่างลึกซึ้ง',
+  },
+  {
+    id: 'medieval_merchant_baron',
+    title: 'จ้าวพาณิชย์ต่างโลกสู่บัลลังก์เงา',
+    subtitle: 'Isekai · Fantasy · Medieval · Guild & Merchant · การเมือง',
+    promptText:
+      'เริ่มต้นจากกองคาราวานเล็กๆ ในเมืองท่าแฟนตาซียุคกลาง ใช้ความรู้สมัยใหม่ผสานเวทอักขระและธุรกิจกิลด์ สร้างเครือข่ายร้านค้า โรงปรุงยา และอสังหาริมทรัพย์ จนขุนนางและราชวงศ์ต้องเข้ามาเจรจาพันธมิตร',
+    genres: ['Isekai', 'Fantasy', 'Medieval', 'Guild & Merchant Life', 'Political Intrigue'],
+    worldScale: 'kingdom',
+    sovereignPreset: 'merchant_founder',
+    haremEnabled: true,
+    powerSpecs: [
+      {
+        id: 'tpl-power-arcane-appraise',
+        encyclopediaId: 'เวทมนตร์ & อักขระโบราณ',
+        name: 'อักขระประเมินมูลค่าและแปรธาตุ',
+        category: 'arcana',
+        description: 'วิเคราะห์แร่มานา ยาโบราณ และสลักรูนเพิ่มคุณภาพสินค้าให้เหนือกว่ากิลด์ใดในยุคกลาง',
+        originOrActivation: 'สืบทอดจากการหลอมรวมแหวนตระกูลพ่อค้าเข้ากับมานาต่างโลก',
+        limitationOrCost: 'ต้องใช้เหรียญทองหรือผลึกมานาเป็นสื่อกลางทุกครั้งที่เขียนรูนถาวร',
+      },
+    ],
+    protagonistRoleHint: 'มหาเศรษฐีหน้าใหม่และหัวหน้าสมาคมการค้า',
+    companionMode: 'companion',
+    companionNote: 'นักบัญชีหญิงเผ่าเอลฟ์หรือหัวหน้าหน่วยคุ้มกันคาราวานผู้ชาญฉลาด',
+  },
+  {
+    id: 'fallen_noble_marriage',
+    title: 'วิวาห์การเมืองในราชสำนักต้องสาป',
+    subtitle: 'Dark Fantasy · Medieval · Arranged Marriage · Political Intrigue',
+    promptText:
+      'ตระกูลขุนนางของคุณตกเป็นเป้าสังเวยทางการเมืองกลางยุคกลางแฟนตาซี ทางรอดเดียวคือการเจรจาวิวาห์การเมืองกับตระกูลใหญ่หรือราชวงศ์ศัตรู พร้อมวางหมากทั้งธุรกิจลับและเวทมนตร์ต้องห้ามเพื่อยึดอำนาจคืน',
+    genres: ['Dark Fantasy', 'Fantasy', 'Medieval', 'Arranged Marriage', 'Political Intrigue', 'Harem / Multi-Heroine'],
+    worldScale: 'kingdom',
+    sovereignPreset: 'noble_house',
+    haremEnabled: true,
+    powerSpecs: [
+      {
+        id: 'tpl-power-bloodline-seal',
+        encyclopediaId: 'พันธสัญญาเงา & เนโครแมนซี่',
+        name: 'ตราพันธสัญญาโลหิตราชวงศ์',
+        category: 'occult',
+        description: 'บังคับใช้คำสัตย์ปฏิญาณในสนธิสัญญาและการแต่งงาน หากอีกฝ่ายทรยศจะได้รับแรงสะท้อนคำสาป',
+        originOrActivation: 'ปลุกขึ้นระหว่างพิธีหมั้นหมายภายใต้แสงจันทร์สีเลือด',
+        limitationOrCost: 'ผู้ร่ายเองก็ต้องรักษาคำพูดในสัญญาอย่างเคร่งครัด มิฉะนั้นพลังจะย้อนเข้าตัว',
+      },
+      {
+        id: 'tpl-power-sword-etiquette',
+        encyclopediaId: 'ปราณกระบี่ / ศาสตร์มูริม',
+        name: 'เพลงดาบอัศวินราชสำนัก',
+        category: 'murim',
+        description: 'ผสานลมปราณเข้ากับท่ารำดาบชั้นสูง ใช้ดวลเกียรติยศและสังหารนักฆ่าเงาในวังหลวง',
+        originOrActivation: 'ฝึกฝนอย่างลับๆ ตั้งแต่วัยเยาว์เพื่อเตรียมรับมือการลอบสังหาร',
+        limitationOrCost: 'กินพละกำลังสูงหากใช้ต่อเนื่องเกินสามกระบวนท่าในพื้นที่ปิด',
+      },
+    ],
+    protagonistRoleHint: 'ทายาทขุนนางตกอับผู้วางหมากวิวาห์',
+    companionMode: 'auto',
+    companionNote: 'คู่หมั้นทางการเมืองผู้เย็นชาแต่แฝงความลับและความปรารถนาลึกซึ้ง',
+  },
+  {
+    id: 'crimson_harem_warlord',
+    title: 'จอมทัพต่างโลกผู้พิชิตเจ็ดแคว้น',
+    subtitle: 'Isekai · Dark Fantasy · Harem · Medieval · Mercenary & War',
+    promptText:
+      'ถูกอัญเชิญมาในยุคสงครามศักดิ์สิทธิ์ที่เจ็ดอาณาจักรห้ำหั่นกัน คุณไม่ยอมเป็นเพียงหมากของผู้กล้า แต่ตั้งกองกำลังอิสระ ยึดปราสาท สร้างเมือง และรวบรวมยอดหญิงทั้งอัศวิน มหาจอมเวท และองค์หญิงศัตรูเข้ามาใต้ธงเดียวกัน',
+    genres: ['Isekai', 'Dark Fantasy', 'Fantasy', 'Harem / Multi-Heroine', 'Medieval', 'Mercenary & War'],
+    worldScale: 'kingdom',
+    sovereignPreset: 'secret_realm',
+    haremEnabled: true,
+    powerSpecs: [
+      {
+        id: 'tpl-power-sovereign-flame',
+        encyclopediaId: 'Elemental Mastery (ควบคุมธาตุบริสุทธิ์)',
+        name: 'เพลิงราชันทลายปราการ',
+        category: 'arcana',
+        description: 'เปลวเพลิงสีครามที่เผาผลาญได้ทั้งเกราะเหล็กและคาถาป้องกันของศัตรูในสมรภูมิ',
+        originOrActivation: 'หลอมรวมจิตวิญญาณผู้ถูกอัญเชิญเข้ากับแก่นธาตุโบราณ',
+        limitationOrCost: 'ใช้พลังงานกายและมานาสูงมากในเขตที่ฝนตกหรือห่างแหล่งไฟ',
+      },
+    ],
+    protagonistRoleHint: 'จอมทัพอิสระผู้ท้าทายบัลลังก์',
+    companionMode: 'companion',
+    companionNote: 'รองแม่ทัพหญิงผู้ภักดีหรือเชลยศักดิ์สูงจากอาณาจักรคู่แข่ง',
+  },
+  {
+    id: 'sandbox_freeform',
+    title: 'ผ้าใบอิสระ (กำหนดเอง 100%)',
+    subtitle: 'Blank Canvas · เลือกแนว พลัง และสถานะตั้งต้นเองทั้งหมด',
+    promptText: '',
+    genres: ['Isekai', 'Dark Fantasy', 'Fantasy', 'Harem / Multi-Heroine', 'Medieval'],
+    worldScale: 'kingdom',
+    sovereignPreset: 'wanderer',
+    haremEnabled: true,
+    powerSpecs: [],
+    protagonistRoleHint: 'ผู้เดินทางข้ามมิติ',
+    companionMode: 'auto',
+    companionNote: '',
+  },
+];
+
+export function synthesizeGenreCohesion(
+  genresInput: string[],
+  powerInput: Array<string | CustomPowerSpec> = [],
+  worldScale: WorldScale = 'kingdom',
+): GenreCohesionResult {
+  const uniqueGenres = Array.from(new Set(genresInput.map((g) => g.trim()).filter(Boolean)));
+  const lower = uniqueGenres.join(' ').toLowerCase();
+
+  const hasIsekai = /(isekai|ต่างโลก|reincarnation|regression|transmigration)/.test(lower);
+  const hasDark = /(dark|grimdark|cursed|revenge|slavery|ดาร์ก)/.test(lower);
+  const hasFantasy = /(fantasy|magic|arcane|แฟนตาซี|เวท)/.test(lower);
+  const hasMedieval = /(medieval|royal|court|arranged marriage|kingdom|ยุคกลาง|ขุนนาง|วิวาห์)/.test(lower);
+  const hasHarem = /(harem|romance|ฮาเร็ม)/.test(lower);
+  const hasCommerceOrPolitics = /(merchant|guild|kingdom|political|arranged marriage|การเมือง|พ่อค้า|สร้างเมือง)/.test(lower);
+
+  const scaleLabel: Record<WorldScale, string> = {
+    local: 'เมืองและชุมชนชายแดน',
+    kingdom: 'แคว้นขุนนาง ราชสำนัก และอาณาจักร',
+    planetary: 'ทวีปและมหาอำนาจระดับโลก',
+    cosmic: 'ห้วงอวกาศและทวยเทพดวงดาว',
+    multiverse: 'พหุจักรวาลและกฎแห่งมิติ',
+  };
+
+  const powerLabels = powerInput
+    .map((p) => (typeof p === 'string' ? p : p.name))
+    .filter(Boolean);
+
+  const worldLawAnchor = hasDark && hasFantasy
+    ? 'โลกแฟนตาซียุคกลางที่มานามีราคาต้องจ่าย (Power Comes With Cost) คำสาปและเกมอำนาจมีผลจริงต่อเมืองและผู้คน'
+    : hasIsekai && hasMedieval
+      ? 'อารยธรรมศักดินายุคกลางที่ความรู้จากต่างโลกและเวทมนตร์สามารถปฏิรูปเศรษฐกิจ กองทัพ และการเมืองได้จริง'
+      : 'กฎโลกมีเหตุผลรองรับร่วมกันระหว่างระบบสังคม ศาสนา และต้นกำเนิดพลัง';
+
+  const socialHierarchyRule = hasMedieval || hasCommerceOrPolitics
+    ? 'มีชนชั้นราชวงศ์ ขุนนาง สมาคมพ่อค้า และกิลด์นักผจญภัยที่ต่อรองกันด้วยอำนาจ ทรัพย์สิน ธุรกิจ และพันธสัญญาวิวาห์การเมือง'
+    : 'โครงสร้างสังคมเปิดทางให้ผู้มีความสามารถสร้างบารมี เครือข่าย และเขตอิทธิพลของตนเองอย่างอิสระ';
+
+  const powerInteractionRule =
+    powerLabels.length >= 2
+      ? `พลังหลายสาย (${powerLabels.slice(0, 4).join(' + ')}) ทำงานบนแก่นตรรกะเดียวกันและสามารถประสานหรือขัดแย้งกันในฉากได้อย่างมีเหตุผล`
+      : powerLabels.length === 1
+        ? `พลังหลัก (${powerLabels[0]}) เติบโตตามการใช้งานจริงและการตัดสินใจในโลก`
+        : 'พลังของผู้เล่นจะตื่นรู้และปรับสมดุลเข้ากับกฎของแนวเรื่องที่เลือกอย่างเป็นธรรมชาติ';
+
+  const recommendedToneBalance = [
+    hasDark ? 'ความหม่นลึกและเดิมพันจริงจัง' : null,
+    hasIsekai || hasFantasy ? 'ความตื่นตาของการบุกเบิกโลกแฟนตาซี' : null,
+    hasMedieval ? 'กลิ่นอายราชสำนักยุคกลางและการวางหมาก' : null,
+    hasHarem ? 'แรงดึงดูดและเคมีตัวละครหลายคนที่ไม่ทำลายความจริงจังของเนื้อเรื่อง' : null,
+  ]
+    .filter(Boolean)
+    .join(' + ') || 'สมดุลระหว่างเนื้อเรื่อง การพัฒนาตัวละคร และระบบบริหารโลก';
+
+  const harmonizedSummary = `${uniqueGenres.slice(0, 5).join(' · ') || 'Fantasy'} — ผสานความลงตัวระดับ${scaleLabel[worldScale]}: ${worldLawAnchor}`;
+
+  const aiDirectorBlock = [
+    `[Multi-Genre Cohesion Blueprint]`,
+    `- แนวเรื่องที่หลอมรวม: ${uniqueGenres.join(', ') || 'Fantasy, Isekai, Medieval'}`,
+    `- กฎแกนกลางของโลก: ${worldLawAnchor}`,
+    `- โครงสร้างอำนาจและอิสระผู้เล่น: ${socialHierarchyRule}`,
+    `- กฎการทำงานของระบบพลัง: ${powerInteractionRule}`,
+    `- โทนการเล่าเรื่องที่ต้องรักษาให้กลมกลืน: ${recommendedToneBalance}`,
+    `- อิสระเชิงกลยุทธ์: เปิดโอกาสให้ผู้เล่นทำธุรกิจ สร้างอาณาจักร แต่งงานทางการเมือง หรือเล่นเกมการเมืองได้อย่างมีผลลัพธ์ระยะยาวโดยไม่หลุดโทนโลก`,
+  ].join('\n');
+
+  return {
+    genres: uniqueGenres,
+    harmonizedSummary,
+    worldLawAnchor,
+    socialHierarchyRule,
+    powerInteractionRule,
+    recommendedToneBalance,
+    aiDirectorBlock,
+  };
+}
+
+export function customPowerSpecsToStarterSkills(powerSpecs: CustomPowerSpec[] = []): RpgSkill[] {
+  return powerSpecs
+    .filter((spec) => spec.name.trim() || spec.description.trim())
+    .slice(0, 6)
+    .map((spec, idx) => {
+      const matchedEntry = spec.encyclopediaId
+        ? POWER_ENCYCLOPEDIA.find((entry) => entry.id === spec.encyclopediaId)
+        : resolvePowerSpecsFromTags([spec.name])[0];
+      const category =
+        spec.category ||
+        matchedEntry?.category ||
+        inferPowerCategoryFromText(`${spec.name} ${spec.description}`);
+      const detailParts = [
+        spec.description.trim(),
+        spec.originOrActivation?.trim() ? `ที่มา/เงื่อนไข: ${spec.originOrActivation.trim()}` : '',
+        spec.limitationOrCost?.trim() ? `ข้อจำกัด: ${spec.limitationOrCost.trim()}` : '',
+      ].filter(Boolean);
+      return {
+        id: `skill-custom-${spec.id || idx + 1}`,
+        name: spec.name.trim() || matchedEntry?.starterSkillName || `พลังเฉพาะตัว #${idx + 1}`,
+        mpCost: matchedEntry?.starterSkillMp ?? 12,
+        description: detailParts.join(' · ') || matchedEntry?.starterSkillDesc || 'พลังเฉพาะตัวที่ผู้เล่นกำหนดเอง',
+        powerOrigin: matchedEntry?.shortLabel || spec.name.trim() || 'กำหนดเอง',
+        powerCategory: category,
+        tier: 'Basic' as const,
+        evolutionStage: 'Basic' as const,
+      };
+    });
+}
+
 export function buildStarterSkillsFromWorld(world: WorldConfig): RpgSkill[] {
+  const customSkills = customPowerSpecsToStarterSkills(world.powerSpecs);
+  if (customSkills.length > 0) {
+    if (customSkills.length >= 2) {
+      const cat0 = customSkills[0].powerCategory || 'arcana';
+      const cat1 = customSkills[1].powerCategory || 'system';
+      const syn = getCrossPowerSynergy(cat0, cat1);
+      if (syn.isCross) {
+        customSkills.push({
+          id: 'skill-cross-seed',
+          name: `${syn.prefix}: ประสานแก่นแท้`,
+          mpCost: 16,
+          description: `${syn.concept} (ผสาน ${customSkills[0].name} × ${customSkills[1].name})`,
+          powerOrigin: `${customSkills[0].powerOrigin || cat0} × ${customSkills[1].powerOrigin || cat1}`,
+          powerCategory: cat0,
+          synergyDomains: [cat0, cat1],
+          isCrossDiscipline: true,
+          tier: 'Awakened',
+          evolutionStage: 'Awakened',
+          awakened: true,
+          fusedFrom: [customSkills[0].name, customSkills[1].name],
+        });
+      }
+    }
+    return customSkills;
+  }
+
   const specs = resolvePowerSpecsFromTags(world.powerTags);
   const inferredTags =
     specs.length > 0
@@ -1155,7 +1452,7 @@ export function buildStarterSkillsFromWorld(world: WorldConfig): RpgSkill[] {
             .filter(Boolean),
         );
 
-  const activeSpecs = inferredTags.slice(0, 3);
+  const activeSpecs = inferredTags.slice(0, 4);
   const skills: RpgSkill[] = activeSpecs.map((spec, idx) => ({
     id: `skill-power-${idx + 1}`,
     name: spec.starterSkillName,
@@ -1249,12 +1546,25 @@ export function synthesizeCrossDisciplineFusion(
 }
 
 export function buildPowerSynergyDirectorBlock(
-  world: Pick<WorldConfig, 'powerTags' | 'powerSystem'>,
+  world: Pick<WorldConfig, 'powerTags' | 'powerSystem' | 'powerSpecs' | 'genre' | 'toneTags' | 'worldScale' | 'genreCohesion'>,
   skills: RpgSkill[] = [],
 ): string {
-  const summary = buildCrossPowerSummary(world.powerTags);
+  const effectiveTags =
+    world.powerTags && world.powerTags.length > 0
+      ? world.powerTags
+      : (world.powerSpecs || []).map((s) => s.encyclopediaId || s.name).filter(Boolean);
+  const summary = buildCrossPowerSummary(effectiveTags);
   const crossSkills = skills.filter((s) => s.isCrossDiscipline);
   const lines: string[] = [];
+
+  if (world.powerSpecs && world.powerSpecs.length > 0) {
+    lines.push('- พลังที่ผู้เล่นออกแบบและกำหนดเงื่อนไขเอง (ต้องเคารพความสามารถและข้อจำกัดนี้ในทุกฉาก):');
+    world.powerSpecs.forEach((spec, idx) => {
+      const origin = spec.originOrActivation ? ` | ที่มา/ปลุกพลัง: ${spec.originOrActivation}` : '';
+      const limit = spec.limitationOrCost ? ` | ข้อจำกัด/ราคา: ${spec.limitationOrCost}` : '';
+      lines.push(`  ${idx + 1}. ${spec.name}: ${spec.description}${origin}${limit}`);
+    });
+  }
 
   if (summary.specs.length > 0) {
     lines.push(
@@ -1271,6 +1581,20 @@ export function buildPowerSynergyDirectorBlock(
       `- สกิลผสานข้ามศาสตร์ที่ตัวเอกมีแล้ว: ${crossSkills.slice(0, 4).map((s) => `${s.name}[${s.powerOrigin || 'Hybrid'}]`).join(', ')}`,
     );
   }
+
+  const cohesion =
+    world.genreCohesion ||
+    (world.toneTags?.length
+      ? synthesizeGenreCohesion(
+          world.toneTags,
+          world.powerSpecs?.length ? world.powerSpecs : world.powerTags || [],
+          world.worldScale || 'kingdom',
+        )
+      : null);
+  if (cohesion?.aiDirectorBlock) {
+    lines.push(cohesion.aiDirectorBlock);
+  }
+
   return lines.length > 0 ? `\n${lines.join('\n')}` : '';
 }
 

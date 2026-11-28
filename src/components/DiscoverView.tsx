@@ -259,12 +259,12 @@ export const DiscoverView: React.FC<DiscoverViewProps> = ({
                   {STORYTELLER_FANTASY_WORLD.title}
                 </h2>
                 <p className="text-xs sm:text-sm text-slate-300 leading-relaxed">
-                  โหมดแต่งเรื่องอิสระไร้บทบังคับ เลือกชิปแนวเรื่อง สเกลจักรวาล (ตั้งแต่เมืองถึงนอกจักรวาล/พหุมิติ) ผสมระบบพลังเวทมนตร์-ลมปราณ-อนิเมะ และปรับแกนเนื้อหาผู้ใหญ่ 18+ (Dark Fantasy, การกดขี่/ทาส, ความรุนแรง, ความสัมพันธ์ลึกซึ้ง) แล้วพิมพ์บอกเล่าในแชทได้ทันที
+                  โหมดแฟล็กชิปอิสระสูงสุด — ผสมแนว Isekai · Dark Fantasy · Fantasy · Harem · Medieval ได้ลงตัว เลือก 5 เทมเพลตตั้งต้นที่แก้ไขได้เอง กำหนดพลัง 1 อย่างขึ้นไปพร้อมคำอธิบายแยกแต่ละพลัง ล็อกเพศตัวละครตรงกับ Portrait และเล่นธุรกิจ วิวาห์การเมือง หรือสร้างอาณาจักรได้อิสระ
                 </p>
                 <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-slate-400 font-mono">
-                  <span>Hybrid Chat Genesis</span>
-                  <span>· สุ่มเหตุการณ์สานต่อสดใหม่</span>
-                  <span>· รองรับทุกสเกล &amp; พลังผสมอิสระ</span>
+                  <span>Hybrid Genesis + 5 Editable Templates</span>
+                  <span>· Custom Multi-Power Specs</span>
+                  <span>· Kingdom / Business / Political Marriage</span>
                 </div>
               </div>
 
@@ -328,6 +328,16 @@ export const DiscoverView: React.FC<DiscoverViewProps> = ({
                 })
               : null;
 
+            const powerSpecCount = world.powerSpecs?.length || world.powerTags?.length || 0;
+            const sovereignShort =
+              world.sovereignPreset === 'noble_house'
+                ? 'ขุนนางเจ้าแคว้น'
+                : world.sovereignPreset === 'merchant_founder'
+                  ? 'เจ้าสำนักพาณิชย์'
+                  : world.sovereignPreset === 'secret_realm'
+                    ? 'ผู้สร้างอาณาจักรลับ'
+                    : null;
+
             return (
               <article
                 key={world.id}
@@ -380,9 +390,10 @@ export const DiscoverView: React.FC<DiscoverViewProps> = ({
                         </span>
                       )}
                     </div>
-                    <div className="text-[11px] text-slate-500 truncate">
+                    <div className="text-[11px] text-slate-500 truncate font-mono tabular-nums">
                       สเกล: {getWorldScaleLabelThai(world.worldScale)}
-                      {world.unboundCreativity ? ' · เสริมพลัง/โลกอิสระ' : ''}
+                      {powerSpecCount > 0 ? ` · ${powerSpecCount} สายพลัง` : ''}
+                      {sovereignShort ? ` · ${sovereignShort}` : ''}
                     </div>
                     <p className="text-xs text-slate-300 leading-relaxed line-clamp-2">
                       {world.synopsis || world.worldRules}

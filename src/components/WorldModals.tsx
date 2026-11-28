@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { RefreshCw, Sparkles, X, Compass, Users, Landmark, Plus, Trash2, Flame, Globe2, Heart } from 'lucide-react';
+import { RefreshCw, Sparkles, X, Compass, Users, Landmark, Plus, Trash2, Flame, Globe2, Heart, Crown } from 'lucide-react';
 import { GENDER_OPTIONS } from '../data/presets';
 import { aiRequestManager, requestAiWorldBuilder } from '../services/api';
 import { resolveNormalizedFreeMode } from '../services/ai/requestManager';
@@ -9,25 +9,30 @@ import {
   WORLD_SCALE_OPTIONS,
   normalizeAdultProfile,
 } from '../utils/adultContent';
-import { buildCrossPowerSummary } from '../utils/genrePowerEncyclopedia';
+import { buildCrossPowerSummary, synthesizeGenreCohesion } from '../utils/genrePowerEncyclopedia';
 import { normalizeHaremConfig } from '../utils/haremEngine';
+import { SOVEREIGN_STARTING_PRESETS } from '../utils/sovereign/sovereignEngine';
 import { resolveSceneBackdrop } from '../utils/storyEngine';
 import {
   VOICE_TONE_OPTIONS,
+  getPortraitsForGender,
   inferDefaultVoiceTone,
+  isPortraitCompatibleWithGender,
   normalizeVoiceToneId,
   resolveCharacterAnimePortrait,
 } from '../utils/voiceTone';
 import { STARTER_RACE_CATALOG } from '../utils/dynamicRpgEngine';
-import { GenrePowerEncyclopediaPicker } from './GenrePowerEncyclopediaPicker';
+import { CustomPowerSpecsEditor, syncPowerSpecsWithSelection } from './CustomPowerSpecsEditor';
 import type {
   AdultContentProfile,
   AppSettings,
   CustomFactionConfig,
+  CustomPowerSpec,
   CustomWorldLocationConfig,
   CustomWorldQuestConfig,
   GenderOption,
   HaremTone,
+  SovereignStartingPreset,
   VoiceToneId,
   WorldConfig,
   WorldScale,
@@ -56,26 +61,30 @@ export const WorldCreatorModal: React.FC<CreatorModalProps> = ({
   const [proName, setProName] = useState('');
   const [proRole, setProRole] = useState('');
   const [proGender, setProGender] = useState<GenderOption>('ชาย');
+  const [proPortraitUrl, setProPortraitUrl] = useState<string>(() => getPortraitsForGender('ชาย')[0]?.url || '');
   const [proRaceId, setProRaceId] = useState<string>('race-human');
   const [proAppearance, setProAppearance] = useState('');
   const [proVoiceTone, setProVoiceTone] = useState<VoiceToneId | 'auto'>('auto');
 
   const [compName, setCompName] = useState('');
   const [compGender, setCompGender] = useState<GenderOption>('หญิง');
+  const [compPortraitUrl, setCompPortraitUrl] = useState<string>(() => getPortraitsForGender('หญิง')[0]?.url || '');
   const [compRole, setCompRole] = useState('');
   const [compAppearance, setCompAppearance] = useState('');
   const [compPersona, setCompPersona] = useState('');
   const [compVoiceTone, setCompVoiceTone] = useState<VoiceToneId | 'auto'>('auto');
 
   const [worldTitle, setWorldTitle] = useState('');
-  const [genreTags, setGenreTags] = useState<string[]>(['Dark Fantasy', 'Action / Shonen']);
-  const [genre, setGenre] = useState('Dark Fantasy • Action / Shonen');
+  const [genreTags, setGenreTags] = useState<string[]>(['Isekai', 'Dark Fantasy', 'Fantasy', 'Medieval']);
+  const [genre, setGenre] = useState('Isekai • Dark Fantasy • Fantasy • Medieval');
   const [worldRules, setWorldRules] = useState('');
   const [worldBoundaries, setWorldBoundaries] = useState('');
   const [worldScale, setWorldScale] = useState<WorldScale>('kingdom');
+  const [sovereignPreset, setSovereignPreset] = useState<SovereignStartingPreset>('wanderer');
   const [outerWorldConcept, setOuterWorldConcept] = useState('');
   const [universePrompt, setUniversePrompt] = useState('');
   const [powerTags, setPowerTags] = useState<string[]>([]);
+  const [powerSpecs, setPowerSpecs] = useState<CustomPowerSpec[]>([]);
   const [unboundCreativity, setUnboundCreativity] = useState(true);
   const [adultProfile, setAdultProfile] = useState<AdultContentProfile>({ ...DEFAULT_ADULT_PROFILE });
   const [haremEnabled, setHaremEnabled] = useState(false);
@@ -110,14 +119,16 @@ export const WorldCreatorModal: React.FC<CreatorModalProps> = ({
   const resetForm = () => {
     setAiWorldPrompt('');
     setWorldTitle('');
-    setGenreTags(['Dark Fantasy', 'Action / Shonen']);
-    setGenre('Dark Fantasy • Action / Shonen');
+    setGenreTags(['Isekai', 'Dark Fantasy', 'Fantasy', 'Medieval']);
+    setGenre('Isekai • Dark Fantasy • Fantasy • Medieval');
     setWorldRules('');
     setWorldBoundaries('');
     setWorldScale('kingdom');
+    setSovereignPreset('wanderer');
     setOuterWorldConcept('');
     setUniversePrompt('');
     setPowerTags([]);
+    setPowerSpecs([]);
     setUnboundCreativity(true);
     setAdultProfile({ ...DEFAULT_ADULT_PROFILE });
     setHaremEnabled(false);
@@ -126,11 +137,13 @@ export const WorldCreatorModal: React.FC<CreatorModalProps> = ({
     setProName('');
     setProRole('');
     setProGender('ชาย');
+    setProPortraitUrl(getPortraitsForGender('ชาย')[0]?.url || '');
     setProRaceId('race-human');
     setProAppearance('');
     setProVoiceTone('auto');
     setCompName('');
     setCompGender('หญิง');
+    setCompPortraitUrl(getPortraitsForGender('หญิง')[0]?.url || '');
     setCompRole('');
     setCompAppearance('');
     setCompPersona('');
@@ -180,21 +193,36 @@ export const WorldCreatorModal: React.FC<CreatorModalProps> = ({
         haremEnabled,
       );
       const genreText = genreTags.length > 0 ? genreTags.join(' • ') : genre;
+      const derivedPowerTags = Array.from(
+        new Set([
+          ...powerTags,
+          ...powerSpecs.map((s) => s.encyclopediaId || s.name).filter(Boolean),
+        ]),
+      );
       const localParams = {
         promptText: aiWorldPrompt.trim() || `${genreText} ที่มีปริศนาและการตัดสินใจเข้มข้น`,
         proName: cleanProName,
         proGender,
+        proPortraitUrl: isPortraitCompatibleWithGender(proPortraitUrl, proGender)
+          ? proPortraitUrl
+          : undefined,
         proRaceId,
         proRaceName: chosenRace,
         proVoiceTone: proVoiceTone === 'auto' ? undefined : proVoiceTone,
         hasCompanion,
         compName: compName.trim(),
         compGender,
+        compPortraitUrl: isPortraitCompatibleWithGender(compPortraitUrl, compGender)
+          ? compPortraitUrl
+          : undefined,
         compVoiceTone: compVoiceTone === 'auto' ? undefined : compVoiceTone,
         boundaries: worldBoundaries.trim(),
         worldScale,
         outerWorldConcept: outerWorldConcept.trim(),
-        powerTags,
+        powerTags: derivedPowerTags,
+        powerSpecs,
+        toneTags: genreTags,
+        sovereignPreset,
         universePrompt: universePrompt.trim(),
         unboundCreativity,
         adultProfile: effectiveAdultProfile,
@@ -295,14 +323,20 @@ export const WorldCreatorModal: React.FC<CreatorModalProps> = ({
     const finalRules =
       (built?.worldRules || worldRules).trim() || 'ดำเนินเรื่องตามการตัดสินใจของผู้เล่นอย่างอิสระ';
     const finalBoundaries = (built?.worldBoundaries || worldBoundaries || finalRules).trim();
-    const resolvedPowerTags =
-      built?.powerTags && built.powerTags.length > 0 ? built.powerTags : powerTags;
+    const resolvedPowerTags = Array.from(
+      new Set([
+        ...(built?.powerTags && built.powerTags.length > 0 ? built.powerTags : powerTags),
+        ...powerSpecs.map((s) => s.encyclopediaId || s.name).filter(Boolean),
+      ]),
+    );
     const crossSummary = buildCrossPowerSummary(resolvedPowerTags);
     const finalPower =
       (built?.powerSystem || powerSystem).trim() ||
-      (resolvedPowerTags.length > 0
-        ? `${crossSummary.synergyLabel}: ${crossSummary.synergyConcept}`
-        : 'พัฒนาตามการกระทำของผู้เล่น');
+      (powerSpecs.length > 0
+        ? powerSpecs.map((s) => s.name).filter(Boolean).join(' + ')
+        : resolvedPowerTags.length > 0
+          ? `${crossSummary.synergyLabel}: ${crossSummary.synergyConcept}`
+          : 'พัฒนาตามการกระทำของผู้เล่น');
     const finalLoc = (built?.location || location).trim() || 'ลานกว้างใต้แสงจันทร์';
     const finalItems =
       built?.initialItems?.length ? built.initialItems : initItems.length ? initItems : ['ของติดตัวประจำกาย'];
@@ -337,7 +371,7 @@ export const WorldCreatorModal: React.FC<CreatorModalProps> = ({
     const resolvedProName = proName.trim();
     const resolvedProAppearance = (built?.protagonist?.appearance || proAppearance).trim();
     const resolvedCompName = (built?.companion?.name || compName).trim() || 'คู่บทบาทนิรนาม';
-    const resolvedCompGender = (built?.companion?.gender || compGender || 'ไม่ระบุ') as GenderOption;
+    const resolvedCompGender = compGender || (built?.companion?.gender as GenderOption) || 'หญิง';
     const resolvedCompRole = (built?.companion?.role || compRole).trim() || 'คู่บทบาทหลัก';
     const resolvedCompAppearance = (built?.companion?.appearance || compAppearance).trim();
 
@@ -357,6 +391,9 @@ export const WorldCreatorModal: React.FC<CreatorModalProps> = ({
             role: resolvedCompRole,
             appearance: resolvedCompAppearance,
             genre: finalGenre,
+            explicitUrl: isPortraitCompatibleWithGender(compPortraitUrl, resolvedCompGender)
+              ? compPortraitUrl
+              : built?.companion?.portraitUrl,
           }),
         }
       : null;
@@ -379,6 +416,13 @@ export const WorldCreatorModal: React.FC<CreatorModalProps> = ({
       haremEnabled,
     );
 
+    const finalWorldScale = built?.worldScale || worldScale;
+    const finalGenreCohesion = synthesizeGenreCohesion(
+      genreTags,
+      powerSpecs.length > 0 ? powerSpecs : resolvedPowerTags,
+      finalWorldScale,
+    );
+
     const newWorld: WorldConfig = {
       id: `custom-${Date.now()}`,
       title: finalTitle,
@@ -394,10 +438,13 @@ export const WorldCreatorModal: React.FC<CreatorModalProps> = ({
       isMature: effectiveAdult.enabled,
       adultProfile: effectiveAdult,
       haremConfig: finalHaremConfig,
-      worldScale: built?.worldScale || worldScale,
+      worldScale: finalWorldScale,
+      sovereignPreset,
       outerWorldConcept: (built?.outerWorldConcept || outerWorldConcept).trim() || undefined,
       universePrompt: (built?.universePrompt || universePrompt).trim() || undefined,
       powerTags: resolvedPowerTags,
+      powerSpecs: powerSpecs.length > 0 ? powerSpecs : built?.powerSpecs,
+      genreCohesion: finalGenreCohesion,
       unboundCreativity,
       startingLocationPool:
         built?.startingLocationPool && built.startingLocationPool.length > 0
@@ -446,6 +493,9 @@ export const WorldCreatorModal: React.FC<CreatorModalProps> = ({
           role: resolvedRole,
           appearance: resolvedProAppearance,
           genre: finalGenre,
+          explicitUrl: isPortraitCompatibleWithGender(proPortraitUrl, proGender)
+            ? proPortraitUrl
+            : built?.protagonist?.portraitUrl,
         }),
       },
       companion: compData,
@@ -507,7 +557,12 @@ export const WorldCreatorModal: React.FC<CreatorModalProps> = ({
                     <button
                       key={g}
                       type="button"
-                      onClick={() => setProGender(g)}
+                      onClick={() => {
+                        setProGender(g);
+                        if (!isPortraitCompatibleWithGender(proPortraitUrl, g)) {
+                          setProPortraitUrl(getPortraitsForGender(g)[0]?.url || '');
+                        }
+                      }}
                       className={`py-2.5 rounded-xl text-xs font-medium border transition-colors ${
                         proGender === g
                           ? 'bg-[var(--nl-accent)] text-white border-[var(--nl-accent)]'
@@ -517,6 +572,36 @@ export const WorldCreatorModal: React.FC<CreatorModalProps> = ({
                       {g}
                     </button>
                   ))}
+                </div>
+              </div>
+              <div className="sm:col-span-2 space-y-1.5">
+                <label className="block text-xs text-slate-300">
+                  Portrait ตัวเอก (ล็อกตรงกับเพศ: {proGender})
+                </label>
+                <div className="flex flex-wrap items-center gap-2">
+                  {getPortraitsForGender(proGender).slice(0, 7).map((item) => {
+                    const active = proPortraitUrl === item.url;
+                    return (
+                      <button
+                        key={item.id}
+                        type="button"
+                        title={item.label}
+                        onClick={() => setProPortraitUrl(item.url)}
+                        className={`w-11 h-11 rounded-xl overflow-hidden border transition-all shrink-0 ${
+                          active
+                            ? 'border-[var(--nl-secondary)] ring-2 ring-[var(--nl-secondary)]/40'
+                            : 'border-white/15 opacity-80 hover:opacity-100'
+                        }`}
+                      >
+                        <img
+                          src={item.url}
+                          alt={item.label}
+                          referrerPolicy="no-referrer"
+                          className="w-full h-full object-cover object-top"
+                        />
+                      </button>
+                    );
+                  })}
                 </div>
               </div>
               <div className="sm:col-span-2">
@@ -609,7 +694,12 @@ export const WorldCreatorModal: React.FC<CreatorModalProps> = ({
                       <button
                         key={g}
                         type="button"
-                        onClick={() => setCompGender(g)}
+                        onClick={() => {
+                          setCompGender(g);
+                          if (!isPortraitCompatibleWithGender(compPortraitUrl, g)) {
+                            setCompPortraitUrl(getPortraitsForGender(g)[0]?.url || '');
+                          }
+                        }}
                         className={`py-2.5 rounded-xl text-xs font-medium border transition-colors ${
                           compGender === g
                             ? 'bg-rose-500 text-white border-rose-500'
@@ -619,6 +709,36 @@ export const WorldCreatorModal: React.FC<CreatorModalProps> = ({
                         {g}
                       </button>
                     ))}
+                  </div>
+                </div>
+                <div className="sm:col-span-2 space-y-1.5">
+                  <label className="block text-xs text-slate-300">
+                    Portrait คู่บทบาท (ล็อกตรงกับเพศ: {compGender})
+                  </label>
+                  <div className="flex flex-wrap items-center gap-2">
+                    {getPortraitsForGender(compGender).slice(0, 7).map((item) => {
+                      const active = compPortraitUrl === item.url;
+                      return (
+                        <button
+                          key={item.id}
+                          type="button"
+                          title={item.label}
+                          onClick={() => setCompPortraitUrl(item.url)}
+                          className={`w-11 h-11 rounded-xl overflow-hidden border transition-all shrink-0 ${
+                            active
+                              ? 'border-rose-400 ring-2 ring-rose-400/40'
+                              : 'border-white/15 opacity-80 hover:opacity-100'
+                          }`}
+                        >
+                          <img
+                            src={item.url}
+                            alt={item.label}
+                            referrerPolicy="no-referrer"
+                            className="w-full h-full object-cover object-top"
+                          />
+                        </button>
+                      );
+                    })}
                   </div>
                 </div>
                 <div className="sm:col-span-2">
@@ -659,10 +779,13 @@ export const WorldCreatorModal: React.FC<CreatorModalProps> = ({
               className="w-full rounded-xl bg-[var(--nl-bg)] border border-white/12 px-3.5 py-2.5 text-sm text-white placeholder-slate-500 focus:border-[#38bdf8] focus:outline-none"
             />
 
-            <GenrePowerEncyclopediaPicker
+            <CustomPowerSpecsEditor
               selectedGenres={genreTags}
               selectedPowers={powerTags}
+              powerSpecs={powerSpecs}
+              worldScale={worldScale}
               disabled={isBuilding}
+              defaultCollapsedEncyclopedia
               onToggleGenre={(genreId) => {
                 setGenreTags((prev) => {
                   const next = prev.includes(genreId)
@@ -674,11 +797,13 @@ export const WorldCreatorModal: React.FC<CreatorModalProps> = ({
                 setAiReady(false);
               }}
               onTogglePower={(powerId) => {
-                setPowerTags((prev) =>
-                  prev.includes(powerId)
+                setPowerTags((prev) => {
+                  const nextPowers = prev.includes(powerId)
                     ? prev.filter((t) => t !== powerId)
-                    : [...prev, powerId],
-                );
+                    : [...prev, powerId];
+                  setPowerSpecs((curr) => syncPowerSpecsWithSelection(curr, nextPowers));
+                  return nextPowers;
+                });
                 setAiReady(false);
               }}
               onSetGenres={(genres) => {
@@ -688,11 +813,21 @@ export const WorldCreatorModal: React.FC<CreatorModalProps> = ({
               }}
               onSetPowers={(powers) => {
                 setPowerTags(powers);
+                setPowerSpecs((curr) => syncPowerSpecsWithSelection(curr, powers));
+                setAiReady(false);
+              }}
+              onChangePowerSpecs={(nextSpecs) => {
+                setPowerSpecs(nextSpecs);
+                setPowerTags(
+                  Array.from(
+                    new Set(nextSpecs.map((s) => s.encyclopediaId || s.name).filter(Boolean)),
+                  ),
+                );
                 setAiReady(false);
               }}
             />
 
-            {/* World Scale & Outer-World */}
+            {/* World Scale, Sovereign Starting Posture & Outer-World */}
             <div className="rounded-xl bg-[var(--nl-bg)] border border-white/10 p-3.5 space-y-3">
               <div className="space-y-1.5">
                 <div className="text-xs font-medium text-sky-300 flex items-center gap-1.5">
@@ -716,6 +851,34 @@ export const WorldCreatorModal: React.FC<CreatorModalProps> = ({
                       }`}
                     >
                       {opt.shortLabel}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="space-y-1.5 pt-2 border-t border-white/8">
+                <div className="text-xs font-medium text-amber-200 flex items-center gap-1.5">
+                  <Crown className="w-3.5 h-3.5 text-amber-300" />
+                  <span>สถานะอำนาจ &amp; ฐานอาณาจักรตั้งต้น (Sovereign Starting Posture)</span>
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+                  {SOVEREIGN_STARTING_PRESETS.map((preset) => (
+                    <button
+                      key={preset.id}
+                      type="button"
+                      title={preset.description}
+                      onClick={() => {
+                        setSovereignPreset(preset.id);
+                        setAiReady(false);
+                      }}
+                      className={`p-2 rounded-lg border text-left transition-colors ${
+                        sovereignPreset === preset.id
+                          ? 'bg-amber-500/20 border-amber-400 text-white'
+                          : 'bg-[var(--nl-surface)] border-white/10 text-slate-300 hover:border-white/25'
+                      }`}
+                    >
+                      <div className="text-[11px] font-semibold">{preset.shortLabel}</div>
+                      <div className="text-[10px] text-slate-400">{preset.sovereignRank}</div>
                     </button>
                   ))}
                 </div>
@@ -1337,9 +1500,22 @@ export const WorldCustomizerModal: React.FC<WorldCustomizerModalProps> = ({
                     key={g}
                     type="button"
                     onClick={() =>
-                      onChange((p) =>
-                        p ? { ...p, protagonist: { ...p.protagonist, gender: g } } : p,
-                      )
+                      onChange((p) => {
+                        if (!p) return p;
+                        const nextUrl = isPortraitCompatibleWithGender(p.protagonist.portraitUrl, g)
+                          ? p.protagonist.portraitUrl
+                          : resolveCharacterAnimePortrait({
+                              name: p.protagonist.name,
+                              gender: g,
+                              role: p.protagonist.role,
+                              appearance: p.protagonist.appearance,
+                              genre: p.genre,
+                            });
+                        return {
+                          ...p,
+                          protagonist: { ...p.protagonist, gender: g, portraitUrl: nextUrl },
+                        };
+                      })
                     }
                     className={`py-2.5 rounded-xl text-xs font-medium border ${
                       (draft.protagonist.gender || 'ชาย') === g
@@ -1350,6 +1526,45 @@ export const WorldCustomizerModal: React.FC<WorldCustomizerModalProps> = ({
                     {g}
                   </button>
                 ))}
+              </div>
+            </div>
+            <div className="sm:col-span-2 space-y-1.5">
+              <label className="block text-xs text-slate-300">
+                Portrait ตัวเอก (ล็อกตรงกับเพศ: {draft.protagonist.gender || 'ชาย'})
+              </label>
+              <div className="flex flex-wrap items-center gap-2">
+                {getPortraitsForGender(draft.protagonist.gender || 'ชาย').slice(0, 7).map((item) => {
+                  const active = draft.protagonist.portraitUrl === item.url;
+                  return (
+                    <button
+                      key={item.id}
+                      type="button"
+                      title={item.label}
+                      onClick={() =>
+                        onChange((p) =>
+                          p
+                            ? {
+                                ...p,
+                                protagonist: { ...p.protagonist, portraitUrl: item.url },
+                              }
+                            : p,
+                        )
+                      }
+                      className={`w-11 h-11 rounded-xl overflow-hidden border transition-all shrink-0 ${
+                        active
+                          ? 'border-[var(--nl-secondary)] ring-2 ring-[var(--nl-secondary)]/40'
+                          : 'border-white/15 opacity-80 hover:opacity-100'
+                      }`}
+                    >
+                      <img
+                        src={item.url}
+                        alt={item.label}
+                        referrerPolicy="no-referrer"
+                        className="w-full h-full object-cover object-top"
+                      />
+                    </button>
+                  );
+                })}
               </div>
             </div>
             <div>
@@ -1553,10 +1768,39 @@ export const WorldCustomizerModal: React.FC<WorldCustomizerModalProps> = ({
             )}
           </div>
 
-            <GenrePowerEncyclopediaPicker
+            <div className="rounded-xl bg-[var(--nl-bg)] border border-white/10 p-3.5 space-y-2">
+              <div className="text-xs font-medium text-amber-200 flex items-center gap-1.5">
+                <Crown className="w-3.5 h-3.5 text-amber-300" />
+                <span>สถานะอำนาจ &amp; ฐานเศรษฐกิจตั้งต้น (Sovereign Starting Posture)</span>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+                {SOVEREIGN_STARTING_PRESETS.map((preset) => (
+                  <button
+                    key={preset.id}
+                    type="button"
+                    title={preset.description}
+                    onClick={() =>
+                      onChange((p) => (p ? { ...p, sovereignPreset: preset.id } : p))
+                    }
+                    className={`p-2 rounded-lg border text-left transition-colors ${
+                      (draft.sovereignPreset || 'wanderer') === preset.id
+                        ? 'bg-amber-500/20 border-amber-400 text-white'
+                        : 'bg-[var(--nl-surface)] border-white/10 text-slate-300 hover:border-white/25'
+                    }`}
+                  >
+                    <div className="text-[11px] font-semibold">{preset.shortLabel}</div>
+                    <div className="text-[10px] text-slate-400">{preset.sovereignRank}</div>
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <CustomPowerSpecsEditor
               selectedGenres={draft.toneTags || []}
               selectedPowers={draft.powerTags || []}
-              defaultCollapsedBrowsers
+              powerSpecs={draft.powerSpecs || []}
+              worldScale={draft.worldScale || 'kingdom'}
+              defaultCollapsedEncyclopedia
               onToggleGenre={(genreId) =>
                 onChange((p) => {
                   if (!p) return p;
@@ -1564,10 +1808,16 @@ export const WorldCustomizerModal: React.FC<WorldCustomizerModalProps> = ({
                   const next = current.includes(genreId)
                     ? current.filter((t) => t !== genreId)
                     : [...current, genreId];
+                  const specs = p.powerSpecs || [];
                   return {
                     ...p,
                     toneTags: next,
                     genre: next.length ? next.join(' • ') : p.genre,
+                    genreCohesion: synthesizeGenreCohesion(
+                      next,
+                      specs.length ? specs : p.powerTags || [],
+                      p.worldScale || 'kingdom',
+                    ),
                   };
                 })
               }
@@ -1578,35 +1828,76 @@ export const WorldCustomizerModal: React.FC<WorldCustomizerModalProps> = ({
                   const next = current.includes(powerId)
                     ? current.filter((t) => t !== powerId)
                     : [...current, powerId];
+                  const nextSpecs = syncPowerSpecsWithSelection(p.powerSpecs || [], next);
                   const sum = buildCrossPowerSummary(next);
                   return {
                     ...p,
                     powerTags: next,
+                    powerSpecs: nextSpecs,
                     powerSystem:
                       next.length > 0 ? `${sum.synergyLabel}: ${sum.synergyConcept}` : p.powerSystem,
+                    genreCohesion: synthesizeGenreCohesion(
+                      p.toneTags || [],
+                      nextSpecs.length ? nextSpecs : next,
+                      p.worldScale || 'kingdom',
+                    ),
                   };
                 })
               }
               onSetGenres={(genres) =>
-                onChange((p) =>
-                  p
-                    ? {
-                        ...p,
-                        toneTags: genres,
-                        genre: genres.length ? genres.join(' • ') : p.genre,
-                      }
-                    : p,
-                )
+                onChange((p) => {
+                  if (!p) return p;
+                  const specs = p.powerSpecs || [];
+                  return {
+                    ...p,
+                    toneTags: genres,
+                    genre: genres.length ? genres.join(' • ') : p.genre,
+                    genreCohesion: synthesizeGenreCohesion(
+                      genres,
+                      specs.length ? specs : p.powerTags || [],
+                      p.worldScale || 'kingdom',
+                    ),
+                  };
+                })
               }
               onSetPowers={(powers) =>
                 onChange((p) => {
                   if (!p) return p;
+                  const nextSpecs = syncPowerSpecsWithSelection(p.powerSpecs || [], powers);
                   const sum = buildCrossPowerSummary(powers);
                   return {
                     ...p,
                     powerTags: powers,
+                    powerSpecs: nextSpecs,
                     powerSystem:
                       powers.length > 0 ? `${sum.synergyLabel}: ${sum.synergyConcept}` : p.powerSystem,
+                    genreCohesion: synthesizeGenreCohesion(
+                      p.toneTags || [],
+                      nextSpecs.length ? nextSpecs : powers,
+                      p.worldScale || 'kingdom',
+                    ),
+                  };
+                })
+              }
+              onChangePowerSpecs={(nextSpecs) =>
+                onChange((p) => {
+                  if (!p) return p;
+                  const derivedTags = Array.from(
+                    new Set(nextSpecs.map((s) => s.encyclopediaId || s.name).filter(Boolean)),
+                  );
+                  return {
+                    ...p,
+                    powerSpecs: nextSpecs,
+                    powerTags: derivedTags,
+                    powerSystem:
+                      nextSpecs.length > 0
+                        ? nextSpecs.map((s) => s.name).filter(Boolean).join(' + ')
+                        : p.powerSystem,
+                    genreCohesion: synthesizeGenreCohesion(
+                      p.toneTags || [],
+                      nextSpecs,
+                      p.worldScale || 'kingdom',
+                    ),
                   };
                 })
               }
@@ -1697,11 +1988,22 @@ export const WorldCustomizerModal: React.FC<WorldCustomizerModalProps> = ({
                       key={g}
                       type="button"
                       onClick={() =>
-                        onChange((p) =>
-                          p && p.companion
-                            ? { ...p, companion: { ...p.companion, gender: g } }
-                            : p,
-                        )
+                        onChange((p) => {
+                          if (!p || !p.companion) return p;
+                          const nextUrl = isPortraitCompatibleWithGender(p.companion.portraitUrl, g)
+                            ? p.companion.portraitUrl
+                            : resolveCharacterAnimePortrait({
+                                name: p.companion.name,
+                                gender: g,
+                                role: p.companion.role,
+                                appearance: p.companion.appearance,
+                                genre: p.genre,
+                              });
+                          return {
+                            ...p,
+                            companion: { ...p.companion, gender: g, portraitUrl: nextUrl },
+                          };
+                        })
                       }
                       className={`py-2 rounded-xl text-xs font-medium border ${
                         (draft.companion?.gender || 'หญิง') === g
@@ -1712,6 +2014,42 @@ export const WorldCustomizerModal: React.FC<WorldCustomizerModalProps> = ({
                       {g}
                     </button>
                   ))}
+                </div>
+                <div className="sm:col-span-2 space-y-1.5">
+                  <div className="text-[11px] text-slate-300">
+                    Portrait คู่บทบาท (ล็อกตรงกับเพศ: {draft.companion.gender || 'หญิง'})
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    {getPortraitsForGender(draft.companion.gender || 'หญิง').slice(0, 7).map((item) => {
+                      const active = draft.companion?.portraitUrl === item.url;
+                      return (
+                        <button
+                          key={item.id}
+                          type="button"
+                          title={item.label}
+                          onClick={() =>
+                            onChange((p) =>
+                              p && p.companion
+                                ? { ...p, companion: { ...p.companion, portraitUrl: item.url } }
+                                : p,
+                            )
+                          }
+                          className={`w-10 h-10 rounded-xl overflow-hidden border transition-all shrink-0 ${
+                            active
+                              ? 'border-rose-400 ring-2 ring-rose-400/40'
+                              : 'border-white/15 opacity-80 hover:opacity-100'
+                          }`}
+                        >
+                          <img
+                            src={item.url}
+                            alt={item.label}
+                            referrerPolicy="no-referrer"
+                            className="w-full h-full object-cover object-top"
+                          />
+                        </button>
+                      );
+                    })}
+                  </div>
                 </div>
                 <select
                   value={draft.companion.voiceTone || 'neutral'}
